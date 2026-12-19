@@ -14,6 +14,7 @@ public static class OptimalWorkBootstrap
 {
     private const string HarmonyId = "ashtacore.optimalwork";
     private const string WorkTabHarmonyId = HarmonyId + ".worktab";
+    private const string SkillRoutingHarmonyId = HarmonyId + ".skillrouting";
 
     public static bool HarmonyReady { get; }
     public static string StatusMessage { get; }
@@ -53,6 +54,80 @@ public static class OptimalWorkBootstrap
         catch (Exception exception)
         {
             Log.Warning($"[OptimalWork] Critical Load gizmos could not be initialized: {exception}");
+        }
+
+        try
+        {
+            ApplySkillRoutingPatches();
+        }
+        catch (Exception exception)
+        {
+            Log.Warning($"[OptimalWork] Skill routing could not be initialized: {exception}");
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ApplySkillRoutingPatches()
+    {
+        RequireHarmony3();
+
+        var scannerParameters = new[] { typeof(Pawn), typeof(Thing), typeof(bool) };
+        var frameEligibility = AccessTools.Method(typeof(WorkGiver_ConstructFinishFrames),
+            nameof(WorkGiver_Scanner.HasJobOnThing), scannerParameters);
+        if (frameEligibility is null || frameEligibility.DeclaringType != typeof(WorkGiver_Scanner) ||
+            frameEligibility.ReturnType != typeof(bool))
+        {
+            throw new MissingMethodException("Expected finish-frame eligibility to inherit WorkGiver_Scanner.HasJobOnThing.");
+        }
+
+        // RimWorld 1.7.5041 declares the humanlike override on this class.
+        var tendEligibility = AccessTools.Method(typeof(WorkGiver_TendOther_Humanlike),
+            nameof(WorkGiver_Tend.HasJobOnThing), scannerParameters);
+        if (tendEligibility is null || tendEligibility.DeclaringType != typeof(WorkGiver_TendOther_Humanlike) ||
+            tendEligibility.ReturnType != typeof(bool))
+        {
+            throw new MissingMethodException("Expected WorkGiver_TendOther_Humanlike.HasJobOnThing(Pawn, Thing, bool) returning bool.");
+        }
+
+        var billEligibility = AccessTools.Method(typeof(Bill), nameof(Bill.PawnAllowedToStartAnew), new[] { typeof(Pawn) });
+        if (billEligibility is null || billEligibility.DeclaringType != typeof(Bill) || billEligibility.ReturnType != typeof(bool))
+            throw new MissingMethodException("Expected Bill.PawnAllowedToStartAnew(Pawn) returning bool.");
+
+        var billScan = AccessTools.Method(typeof(WorkGiver_DoBill), "StartOrResumeBillJob",
+            new[] { typeof(Pawn), typeof(IBillGiver), typeof(bool) });
+        if (billScan is null || billScan.DeclaringType != typeof(WorkGiver_DoBill) || billScan.ReturnType != typeof(Job))
+            throw new MissingMethodException("Expected WorkGiver_DoBill.StartOrResumeBillJob(Pawn, IBillGiver, bool) returning Job.");
+
+        var findIngredients = AccessTools.Method(typeof(WorkGiver_DoBill), "TryFindBestBillIngredients",
+            new[] { typeof(Bill), typeof(Pawn), typeof(Thing), typeof(List<ThingCount>), typeof(List<IngredientCount>) });
+        if (findIngredients is null || !findIngredients.IsStatic || findIngredients.ReturnType != typeof(bool))
+            throw new MissingMethodException("Expected WorkGiver_DoBill.TryFindBestBillIngredients returning bool.");
+
+        var spawnsRemovedParts = AccessTools.PropertyGetter(typeof(Recipe_RemoveBodyPart), "SpawnPartsWhenRemoved");
+        if (spawnsRemovedParts is null || spawnsRemovedParts.IsStatic || spawnsRemovedParts.ReturnType != typeof(bool))
+            throw new MissingMethodException("Expected Recipe_RemoveBodyPart.SpawnPartsWhenRemoved returning bool.");
+
+        var harmony = new Harmony(SkillRoutingHarmonyId);
+        try
+        {
+            SkillRoutingAdapter.FindIngredients = findIngredients.CreateDelegate<SkillRoutingAdapter.FindBillIngredients>();
+            SkillRoutingAdapter.SpawnsRemovedParts = spawnsRemovedParts.CreateDelegate<Func<Recipe_RemoveBodyPart, bool>>();
+            harmony.Patch(billScan,
+                prefix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.BeforeBillScan)),
+                finalizer: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.RestoreBillScan)));
+            harmony.Patch(billEligibility,
+                postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterBillEligibility)));
+            harmony.Patch(frameEligibility,
+                postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterFrameEligibility)));
+            harmony.Patch(tendEligibility,
+                postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterTendEligibility)));
+        }
+        catch
+        {
+            harmony.UnpatchAll(SkillRoutingHarmonyId);
+            SkillRoutingAdapter.FindIngredients = null;
+            SkillRoutingAdapter.SpawnsRemovedParts = null;
+            throw;
         }
     }
 

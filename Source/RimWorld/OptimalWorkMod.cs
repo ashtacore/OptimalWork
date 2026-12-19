@@ -12,11 +12,15 @@ public sealed class OptimalWorkMod : Mod
     private readonly OptimalWorkSettings settings;
     private Vector2 scrollPosition;
     private string emergencyDoctorLimitBuffer;
+    private string backupSkillTargetBuffer;
+    private string desiredBackupCountBuffer;
 
     public OptimalWorkMod(ModContentPack content) : base(content)
     {
         settings = GetSettings<OptimalWorkSettings>();
         emergencyDoctorLimitBuffer = settings.MaxEmergencyDoctors.ToString();
+        backupSkillTargetBuffer = settings.BackupSkillTarget.ToString();
+        desiredBackupCountBuffer = settings.DesiredBackupCount.ToString();
     }
 
     public override string SettingsCategory() => "OptimalWork";
@@ -26,6 +30,10 @@ public sealed class OptimalWorkMod : Mod
     internal bool AllowAutoDesignateHunts => settings.AllowAutoDesignateHunts;
     internal bool AllowAutoDesignateTrees => settings.AllowAutoDesignateTrees;
     internal int MaxEmergencyDoctors => settings.MaxEmergencyDoctors;
+    internal int ResolveBackupSkillTarget(string workTypeDefName) =>
+        SkillTargetResolver.ResolveBackupSkillTarget(workTypeDefName, settings.BackupSkillTarget,
+            settings.WorkTypeBackupSkillTargets);
+    internal int DesiredBackupCount => Math.Clamp(settings.DesiredBackupCount, 1, 4);
     internal bool ShowStatusPanel => settings.ShowStatusPanel;
 
     internal AutomationMode? GetEffectiveMode(AutomationMode globalMode, AutomationCategory category) =>
@@ -45,7 +53,13 @@ public sealed class OptimalWorkMod : Mod
             string status = OptimalWorkBootstrap.StatusMessage;
             float width = Math.Max(1f, inRect.width - 20f);
             float statusHeight = Text.CalcHeight(status, width);
-            float height = statusHeight + 13 * RowHeight + 3 * SectionGap;
+            var workTypes = DefDatabase<WorkTypeDef>.AllDefsListForReading;
+            int targetRows = 0;
+            foreach (var workType in workTypes)
+                if (workType.relevantSkills is { Count: > 0 })
+                    targetRows++;
+
+            float height = statusHeight + (15 + targetRows) * RowHeight + 3 * SectionGap;
             var viewRect = new Rect(0f, 0f, width, height);
             Widgets.BeginScrollView(inRect, ref scrollPosition, viewRect);
             try
@@ -63,6 +77,14 @@ public sealed class OptimalWorkMod : Mod
                     DrawMode(listing, "Fuel and power", ref settings.FuelAndPower);
                     DrawMode(listing, "Food and recovery", ref settings.FoodAndRecovery);
                     DrawMode(listing, "Skill and training", ref settings.SkillAndTraining);
+                    Widgets.TextFieldNumericLabeled(listing.GetRect(RowHeight), "Backup skill target (4–16)",
+                        ref settings.BackupSkillTarget, ref backupSkillTargetBuffer,
+                        SkillTargetResolver.MinTarget, SkillTargetResolver.MaxTarget);
+                    foreach (var workType in workTypes)
+                        if (workType.relevantSkills is { Count: > 0 })
+                            DrawWorkTypeTarget(listing, workType);
+                    Widgets.TextFieldNumericLabeled(listing.GetRect(RowHeight), "Desired skilled backups (1–4)",
+                        ref settings.DesiredBackupCount, ref desiredBackupCountBuffer, 1f, 4f);
                     listing.Gap(SectionGap);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic tree designations", ref settings.AllowAutoDesignateTrees);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic hunt designations", ref settings.AllowAutoDesignateHunts);
@@ -89,6 +111,31 @@ public sealed class OptimalWorkMod : Mod
             Text.Anchor = previousAnchor;
             GUI.color = previousColor;
         }
+    }
+
+    private void DrawWorkTypeTarget(Listing_Standard listing, WorkTypeDef workType)
+    {
+        Rect row = listing.GetRect(RowHeight);
+        string key = workType.defName;
+        int target = ResolveBackupSkillTarget(key);
+        bool hasOverride = settings.WorkTypeBackupSkillTargets.ContainsKey(key);
+        float controlsX = row.x + row.width * 0.6f;
+        float buttonWidth = (row.xMax - controlsX) / 4f;
+        float buttonHeight = row.height - 2f;
+        Widgets.Label(new Rect(row.x, row.y, controlsX - row.x, row.height),
+            $"{(workType.labelShort ?? workType.label).CapitalizeFirst()} backup target: {target}{(hasOverride ? string.Empty : " (default)")}");
+        if (Widgets.ButtonText(new Rect(controlsX, row.y, buttonWidth, buttonHeight), "−") &&
+            target > SkillTargetResolver.MinTarget)
+        {
+            settings.WorkTypeBackupSkillTargets[key] = target - 1;
+        }
+        if (Widgets.ButtonText(new Rect(controlsX + buttonWidth, row.y, buttonWidth, buttonHeight), "+") &&
+            target < SkillTargetResolver.MaxTarget)
+        {
+            settings.WorkTypeBackupSkillTargets[key] = target + 1;
+        }
+        if (hasOverride && Widgets.ButtonText(new Rect(controlsX + 2 * buttonWidth, row.y, 2 * buttonWidth, buttonHeight), "Reset"))
+            settings.WorkTypeBackupSkillTargets.Remove(key);
     }
 
     private static void DrawMode<T>(Listing_Standard listing, string label, ref T mode) where T : struct, Enum

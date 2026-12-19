@@ -8,6 +8,21 @@ internal static class Program
     {
         (string Name, Action Run)[] tests =
         [
+            (nameof(SkillRoutingTests.QualityFurnitureAndScarceOrganHarvestClassifyAsHighStakes), SkillRoutingTests.QualityFurnitureAndScarceOrganHarvestClassifyAsHighStakes),
+            (nameof(SkillRoutingTests.CheapWallsAndDeconstructionClassifyAsLowStakes), SkillRoutingTests.CheapWallsAndDeconstructionClassifyAsLowStakes),
+            (nameof(SkillRoutingTests.HighStakesRoutesToBestSpecialistWhileLowStakesRoutesToPassionateApprentice), SkillRoutingTests.HighStakesRoutesToBestSpecialistWhileLowStakesRoutesToPassionateApprentice),
+            (nameof(SkillRoutingTests.ApprenticeRoutingStopsOnceBackupSkillTargetCoverageIsMet), SkillRoutingTests.ApprenticeRoutingStopsOnceBackupSkillTargetCoverageIsMet),
+            (nameof(SkillRoutingTests.AcceptedSupplyBillKeepsItsExpertWhileUnclaimedCookingTrains), SkillRoutingTests.AcceptedSupplyBillKeepsItsExpertWhileUnclaimedCookingTrains),
+            (nameof(SkillRoutingTests.DisabledScannerTagExcludesWorkerButBusyEligibleBackupCounts), SkillRoutingTests.DisabledScannerTagExcludesWorkerButBusyEligibleBackupCounts),
+            (nameof(SkillRoutingTests.PrisonerOperationRequiresOptInUnlessHighStakes), SkillRoutingTests.PrisonerOperationRequiresOptInUnlessHighStakes),
+            (nameof(SkillRoutingTests.UniqueIngredientAccessSelectsAndRevalidatesBackupDoctor), SkillRoutingTests.UniqueIngredientAccessSelectsAndRevalidatesBackupDoctor),
+            (nameof(SkillRoutingTests.ExpiredGuardLetsBothBillPollsThroughAndPrunesVanishedTasks), SkillRoutingTests.ExpiredGuardLetsBothBillPollsThroughAndPrunesVanishedTasks),
+            (nameof(SkillRoutingTests.MinorTendingTrainsApprenticesAndLeavesProtectedTendingAlone), SkillRoutingTests.MinorTendingTrainsApprenticesAndLeavesProtectedTendingAlone),
+            (nameof(SkillRoutingTests.WorkTypeTargetsOverrideDefaultAndClampToSupportedLevels), SkillRoutingTests.WorkTypeTargetsOverrideDefaultAndClampToSupportedLevels),
+            (nameof(SkillRoutingTests.FrameStakesUseAdjustedCostAndScarceStock), SkillRoutingTests.FrameStakesUseAdjustedCostAndScarceStock),
+            (nameof(SkillRoutingTests.MissingMaterialsExhaustProbeBudgetAndLeaveTheTaskToVanilla), SkillRoutingTests.MissingMaterialsExhaustProbeBudgetAndLeaveTheTaskToVanilla),
+            (nameof(SkillRoutingTests.FasterLearnerWinsBetweenEquallyPassionateApprentices), SkillRoutingTests.FasterLearnerWinsBetweenEquallyPassionateApprentices),
+            (nameof(SkillRoutingTests.AntiBypassGuardDefersWrongPawnUnderBothPollingOrdersAndFallsBackOnExpiryOrUnavailability), SkillRoutingTests.AntiBypassGuardDefersWrongPawnUnderBothPollingOrdersAndFallsBackOnExpiryOrUnavailability),
             (nameof(RecoveryCrisisPlannerTests.DeterioratingMedicineAndRottingMealsOutrankOutdoorStoneChunks), RecoveryCrisisPlannerTests.DeterioratingMedicineAndRottingMealsOutrankOutdoorStoneChunks),
             (nameof(RecoveryCrisisPlannerTests.BlightedPlantsTakePriorityOverRoutinePerishableHauling), RecoveryCrisisPlannerTests.BlightedPlantsTakePriorityOverRoutinePerishableHauling),
             (nameof(RecoveryCrisisPlannerTests.ColdSnapElevatesHarvestableOutdoorCropsBeforeTheyDie), RecoveryCrisisPlannerTests.ColdSnapElevatesHarvestableOutdoorCropsBeforeTheyDie),

@@ -163,6 +163,7 @@ internal static class WorkDispatchHook
     internal static bool IsMedicalWorkReady(
         Pawn pawn, Pawn patient, WorkGiver_Scanner scanner, out Building_Bed? rescueBed)
     {
+        using var suppression = SkillRoutingAdapter.BeginSuppression();
         rescueBed = null;
         // The base scanner predicate can create a job. Only call the reviewed medical predicates.
         var type = scanner.GetType();
@@ -201,17 +202,20 @@ internal static class WorkDispatchHook
             rescuer.CanReserve(bed, maxPawns: bed.SleepingSlotsCount, stackCount: 0) ? bed : null;
     }
 
+    internal static bool IsAssignedToScanner(Pawn pawn, WorkGiver_Scanner scanner, WorkTypeDef workType) =>
+        pawn.workSettings is { EverWork: true, Initialized: true } settings &&
+        SkillRoutingPlanner.IsWorkTypeEligible(settings.WorkIsActive(workType) && !pawn.WorkTypeIsDisabled(workType),
+            pawn.WorkTagIsDisabled(workType.workTags), pawn.WorkTagIsDisabled(scanner.def.workTags)) &&
+        scanner.MissingRequiredCapacity(pawn) is null;
+
     internal static bool IsEligibleTarget(
         Pawn pawn, LocalTargetInfo target, WorkGiver_Scanner worker,
         bool checkCandidateList = true, bool checkShouldSkip = true)
     {
         var giver = worker.def;
         if (giver.workType is not WorkTypeDef workType ||
-            pawn.workSettings is not { EverWork: true, Initialized: true } settings ||
-            pawn.WorkTypeIsDisabled(workType) || pawn.WorkTagIsDisabled(giver.workTags) ||
-            settings.GetPriority(workType) <= 0 ||
-            (checkShouldSkip && worker.ShouldSkip(pawn, forced: false)) ||
-            worker.MissingRequiredCapacity(pawn) is not null)
+            !IsAssignedToScanner(pawn, worker, workType) ||
+            (checkShouldSkip && worker.ShouldSkip(pawn, forced: false)))
         {
             return false;
         }
