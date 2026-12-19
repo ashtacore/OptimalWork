@@ -250,7 +250,7 @@ internal static class GuardrailAndProfilingTests
         Console.WriteLine($"PROFILE 40-colonist sustained-crisis: urgent={urgentAverage:0.0}us ({maxUrgentBytes} B peak), forecast={forecastAverage:0.0}us ({maxForecastBytes} B peak), amortized={overhead:0.00}us/tick (budget 500us/tick)");
         Require(overhead < 500,
             $"Snapshot and planning overhead was {overhead:0.##} µs/tick.");
-        Require(maxUrgentBytes < 2 * 1024 * 1024 && maxForecastBytes < 2 * 1024 * 1024,
+        Require(maxUrgentBytes < 2 * 1024 * 1024 && maxForecastBytes < 512 * 1024,
             $"Peak allocation per cycle was {maxUrgentBytes:N0} bytes urgent and {maxForecastBytes:N0} bytes forecast.");
 
         (IReadOnlyList<TriageAssignment> Medical, CrisisPlans? Crisis) RunUrgent(bool forecastDue)
