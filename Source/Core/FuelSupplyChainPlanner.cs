@@ -101,7 +101,9 @@ public static class FuelSupplyChainPlanner
             }
 
             if (reachable is not null)
-                AllocateReachableStock(reachable, committedByStack, debit, reserve: true, firstStackIds: pickup?.StackIds);
+                AllocateReachableStock(reachable, committedByStack, debit, reserve: true,
+                    firstStackIds: pickup?.StackIds,
+                    markTouchedStacks: inFlight > 0 || pickup is not null ? usedStacks : null);
             stock[fuel] = availableUnits - debit;
             if (covered < demand)
                 shortages.Add((consumer, demand - covered));
@@ -279,7 +281,7 @@ public static class FuelSupplyChainPlanner
 
     internal static int AllocateReachableStock(IReadOnlyList<FuelStockStack> stacks,
         Dictionary<int, int> committedByStack, int demand, bool reserve = false,
-        IReadOnlyList<int>? firstStackIds = null)
+        IReadOnlyList<int>? firstStackIds = null, HashSet<int>? markTouchedStacks = null)
     {
         int remaining = demand;
         IEnumerable<FuelStockStack> ordered = firstStackIds is null
@@ -289,7 +291,10 @@ public static class FuelSupplyChainPlanner
             int committed = committedByStack.GetValueOrDefault(stack.StackId);
             int units = Math.Min(remaining, Math.Max(0, stack.Units - committed));
             if (reserve && units > 0)
+            {
                 committedByStack[stack.StackId] = committed + units;
+                markTouchedStacks?.Add(stack.StackId);
+            }
             remaining -= units;
             if (remaining == 0)
                 break;

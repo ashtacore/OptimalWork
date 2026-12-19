@@ -575,12 +575,12 @@ internal static class FuelSupplyChainDispatcher
                     continue;
 
                 int fullRefill = comp.GetFuelCountToFullyRefuel();
-                int demand = Math.Min(fullRefill, consumer.AllocatedStock + consumer.UncoveredShortfall);
+                int demand = comp.ShouldAutoRefuelNow && (claim is not null || consumer.IsCriticalThreat)
+                    ? fullRefill
+                    : Math.Min(fullRefill, consumer.AllocatedStock + consumer.UncoveredShortfall);
                 if (claim is not null && GetActiveFuelJob(component, claim) is { } active)
                     demand = FuelSupplyChainPlanner.RemainingRefuelDemand(demand,
                         PendingRefuelUnits(active.Pawn, active.Job, target, consumer.FuelDefName));
-                else if (comp.ShouldAutoRefuelNow && (claim is not null || consumer.IsCriticalThreat))
-                    demand = fullRefill;
 
                 if (demand > 0)
                     yield return (FuelPowerCollector.CollectReachableStock(map, target, consumer.FuelDefName, refuelers, reserved),
