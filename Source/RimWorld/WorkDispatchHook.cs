@@ -97,20 +97,25 @@ internal static class WorkDispatchHook
             else if (order.Category == AutomationCategory.FuelAndPower)
             {
                 if (target.Thing is not Thing fuelTarget ||
-                    !FuelSupplyChainDispatcher.IsCurrentFuelOrder(component, order, scanner is WorkGiver_Refuel) ||
+                    !FuelSupplyChainDispatcher.IsCurrentFuelOrder(component, order) ||
                     !IsEligibleTarget(pawn, target, scanner, checkShouldSkip: scanner is not WorkGiver_DoBill))
                     return null;
 
                 bool ready = scanner switch
                 {
-                    WorkGiver_Refuel => FuelSupplyChainDispatcher.IsRefuelReady(pawn, fuelTarget, scanner),
+                    WorkGiver_Refuel => FuelSupplyChainDispatcher.IsRefuelReady(pawn, fuelTarget, scanner) &&
+                        FuelSupplyChainDispatcher.MatchesRefillSource(pawn, fuelTarget, order),
                     WorkGiver_PlantsCut => FuelSupplyChainDispatcher.CanCutTree(pawn, fuelTarget),
-                    WorkGiver_DoBill bills when order.FuelDefName is string fuel =>
-                        FuelSupplyChainDispatcher.IsRefineryReady(pawn, fuelTarget, bills, fuel),
+                    WorkGiver_DoBill bills => FuelSupplyChainDispatcher.IsRefineryReady(pawn, fuelTarget, bills, order),
                     _ => false
                 };
                 // PlantsCut and DoBill inherit HasJobOnThing, which itself calls JobOnThing.
                 job = ready ? scanner.JobOnThing(pawn, fuelTarget, forced: false) : null;
+                if (job is not null && !FuelSupplyChainDispatcher.MatchesFuelJob(job, order))
+                {
+                    JobMaker.ReturnToPool(job);
+                    return null;
+                }
             }
             else if (!IsEligibleTarget(pawn, target, scanner))
                 return null;

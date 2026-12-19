@@ -43,6 +43,9 @@ public static class MedicalTriagePlanner
                     long slack = (long)patient.TicksUntilDeath -
                         edge.EstimatedTravelTicks - edge.EstimatedMedicinePickupTicks - edge.EstimatedTendTicks;
                     int slackTicks = (int)Math.Clamp(slack, int.MinValue, int.MaxValue);
+                    if (doctor.HasPendingFuelClaim && GetUrgency(patient, slackTicks) < DispatchUrgency.Critical)
+                        continue;
+
                     candidates.Add(new(doctor, slackTicks, edge.EstimatedTravelTicks,
                         !patient.NeedsRescueFirst && emergency));
                     bestSlack = Math.Max(bestSlack, slackTicks);
@@ -119,8 +122,7 @@ public static class MedicalTriagePlanner
                 continue;
 
             var action = patient.NeedsRescueFirst ? PatientActionKind.RescueFirst : PatientActionKind.DirectTend;
-            var urgency = patient.TicksUntilDeath <= 15000 || candidate.Slack <= 2500 ? DispatchUrgency.LifeOrDeath :
-                patient.IsUrgentBleed ? DispatchUrgency.Critical : DispatchUrgency.High;
+            var urgency = GetUrgency(patient, candidate.Slack);
             string task = patient.NeedsRescueFirst ? "Rescue to bed before tending" : "Tend bleeding";
             assignments.Add(new(patient.PatientId, patient.PatientName, candidate.Doctor.PawnId,
                 candidate.Doctor.PawnName, action, candidate.Slack, patient.TicksUntilDeath, candidate.Emergency,
@@ -149,6 +151,10 @@ public static class MedicalTriagePlanner
             return false;
         }
     }
+
+    private static DispatchUrgency GetUrgency(PatientTriageSnapshot patient, int slack) =>
+        patient.TicksUntilDeath <= 15000 || slack <= 2500 ? DispatchUrgency.LifeOrDeath :
+        patient.IsUrgentBleed ? DispatchUrgency.Critical : DispatchUrgency.High;
 
     private sealed record Candidate(DoctorCandidateSnapshot Doctor, int Slack, int TravelTicks, bool Emergency);
 }

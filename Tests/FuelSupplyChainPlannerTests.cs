@@ -63,7 +63,7 @@ internal static class FuelSupplyChainPlannerTests
     internal static void ChemfuelShortfallSchedulesRefineryBatchOrEmitsUnpoweredBlockerAlert()
     {
         var forecast = Forecast("Chemfuel", shortfall: 20);
-        var refinery = new RefineryCandidateSnapshot(60, "Refinery", 10, 0, "Chemfuel", 35, 70, true, true, true, null);
+        var refinery = Bill(60, "wood", (1, Wood(200, 70)), (2, Wood(200, 70)));
         FuelWorkerSnapshot[] workers = [Worker(1, 2), Worker(2, 9)];
         var plan = FuelSupplyChainPlanner.Plan(forecast, [], [refinery], workers, false);
         Require(plan.Actions.Single() is
@@ -73,8 +73,8 @@ internal static class FuelSupplyChainPlannerTests
         foreach (var (blocked, reason) in new[]
         {
             (refinery with { IsPowered = false }, "unpowered"),
-            (refinery with { HasEligibleBill = false }, "no eligible bill"),
-            (refinery with { HasUncommittedIngredients = false }, "insufficient uncommitted ingredients")
+            (refinery with { BillLoadId = null }, "no eligible bill"),
+            (refinery with { IngredientsByWorker = new Dictionary<int, IReadOnlyList<RefineryIngredient>>() }, "insufficient uncommitted ingredients")
         })
         {
             plan = FuelSupplyChainPlanner.Plan(forecast, [], [blocked], workers, false);
@@ -92,6 +92,145 @@ internal static class FuelSupplyChainPlannerTests
         Require(plan.Actions.Count == 0 && plan.Alerts.Single().Label.Contains("auto-refuel disabled", StringComparison.Ordinal),
             "The planner should warn about disabled auto-refuel without assigning fuel work to that device.");
     }
+
+    internal static void HighCampfireShortageDoesNotAutoDesignateTrees()
+    {
+        var forecast = Forecast(shortfall: 5);
+        forecast = forecast with { Consumers = [forecast.Consumers[0] with
+            { Label = "Campfire", IsCriticalThreat = false, Urgency = DispatchUrgency.High }] };
+
+        var plan = FuelSupplyChainPlanner.Plan(forecast, [new(10, "Oak", 1, 0, 25, false)], [], [Worker(1, 1)], true);
+
+        Require(plan.Actions.Count == 0 && plan.Alerts.Single() is { IsCritical: false },
+            "A noncritical campfire must report its shortage without designating an unmarked tree.");
+    }
+
+    internal static void ZeroUsableWoodFallsThroughToTreesOrBlocker()
+    {
+        var consumer = new FuelConsumerSnapshot(50, "Generator", "WoodLog", 0, 0, 0, 75, 22, 20, true, true,
+            FuelConsumptionKind.Continuous, 1, false, 0, true, -1, 0);
+        var forecast = FuelPowerForecaster.Evaluate([consumer], [], [new("WoodLog", 0)]);
+
+        var withTree = FuelSupplyChainPlanner.Plan(forecast, [new(10, "Oak", 1, 0, 25, true)], [], [Worker(1, 1)], false);
+        var withoutTree = FuelSupplyChainPlanner.Plan(forecast, [], [], [Worker(1, 1)], false);
+
+        Require(withTree.Actions.Single().ActionKind == FuelChainActionKind.CutMarkedTree && withTree.Alerts.Count == 0 &&
+            withoutTree.Actions.Count == 0 && withoutTree.Alerts.Single().IsCritical,
+            "A sealed stockpile contributes zero usable logs and must not suppress cutting or the blocker.");
+    }
+
+    internal static void FullRefillDebitsSharedStockBeforeSecondGenerator()
+    {
+        var forecast = Pair(Forecast(allocated: 22), Forecast(allocated: 22), ("WoodLog", 44));
+        forecast = forecast with { Consumers = forecast.Consumers.Select(p => p with { FullRefillItems = 75 }).ToArray() };
+
+        var plan = FuelSupplyChainPlanner.Plan(forecast, [], [], [Worker(1, 1), Worker(2, 2)], false);
+
+        Require(plan.Actions.Single() is { ActionKind: FuelChainActionKind.RefuelDevice, TargetThingId: 50 } &&
+            plan.Alerts.Single().FocusThingId == 51,
+            "The first empty generator can take the entire 44-log stack, exposing the second generator's shortage.");
+    }
+
+    internal static void RefuelAndRefineriesShareWoodBudget()
+    {
+        var mixedDemand = Pair(Forecast(allocated: 22), Forecast("Chemfuel", shortfall: 5), ("WoodLog", 70));
+        mixedDemand = mixedDemand with { Consumers = [mixedDemand.Consumers[0] with { FullRefillItems = 44 }, mixedDemand.Consumers[1]] };
+        var workers = new[] { Worker(1, 1), Worker(2, 9) };
+        var bill = Bill(60, "wood-1", (2, Wood(200, 70)));
+        var mixed = FuelSupplyChainPlanner.Plan(mixedDemand, [], [bill], workers, false);
+
+        Require(mixed.Actions.Single().ActionKind == FuelChainActionKind.RefuelDevice && mixed.Alerts.Single().FocusThingId == 60,
+            "A wood bill cannot spend logs already committed to a refill.");
+
+        var twoBatches = Pair(Forecast("Chemfuel", shortfall: 35), Forecast("Chemfuel", shortfall: 5), ("WoodLog", 70));
+        var competing = FuelSupplyChainPlanner.Plan(twoBatches, [],
+            [bill, Bill(61, "wood-2", (1, Wood(200, 70)))], workers, false);
+
+        Require(competing.Actions.Single().ActionKind == FuelChainActionKind.RefineChemfuel && competing.Alerts.Count == 1,
+            "Two refineries cannot each promise a batch using the same 70-log stack.");
+
+        var sharedStack = FuelSupplyChainPlanner.Plan(twoBatches with { AvailableStock = null }, [],
+            [bill, Bill(61, "wood-2", (1, Wood(200, 70)))], workers, false);
+        Require(sharedStack.Actions.Count == 1 && sharedStack.Alerts.Count == 1,
+            "The same stack cannot back two refinery jobs even when there is no wood-fueled device on the map.");
+    }
+
+    internal static void OrganicBillsRespectSharedColonistFoodReserve()
+    {
+        var demand = Pair(Forecast("Chemfuel", shortfall: 35), Forecast("Chemfuel", shortfall: 5));
+        RefineryBillCandidate[] bills =
+        [
+            Bill(60, "organics-1", (1, new(200, "Corn", 40, 40, 0.1))),
+            Bill(61, "organics-2", (2, new(201, "Corn", 40, 40, 0.1)))
+        ];
+        var workers = new[] { Worker(1, 9), Worker(2, 8) };
+
+        var blocked = FuelSupplyChainPlanner.Plan(demand, [], bills, workers, false, surplusFoodNutrition: 3);
+        var oneBatch = FuelSupplyChainPlanner.Plan(demand, [], bills, workers, false, surplusFoodNutrition: 7);
+
+        Require(blocked.Actions.Count == 0 && blocked.Alerts.Count == 2 &&
+            oneBatch.Actions.Single().ActionKind == FuelChainActionKind.RefineChemfuel && oneBatch.Alerts.Count == 1,
+            "Only nutrition above the protected reserve may fund bills, and every planned batch spends that surplus.");
+    }
+
+    internal static void SurplusTreeYieldCoversNextConsumer()
+    {
+        var forecast = Pair(Forecast(shortfall: 5), Forecast(shortfall: 5));
+        var plan = FuelSupplyChainPlanner.Plan(forecast,
+            [new(10, "Oak", 1, 0, 25, true), new(11, "Pine", 2, 0, 25, false)], [],
+            [Worker(1, 1), Worker(2, 2)], true);
+
+        Require(plan.Actions.Single() is { ActionKind: FuelChainActionKind.CutMarkedTree, TargetThingId: 10 } &&
+            plan.Alerts.Count == 0, "A second device must share the remaining wood from the first cut.");
+    }
+
+    internal static void SurplusRefineryOutputCoversNextConsumer()
+    {
+        var forecast = Pair(Forecast("Chemfuel", shortfall: 5), Forecast("Chemfuel", shortfall: 5));
+        var plan = FuelSupplyChainPlanner.Plan(forecast, [],
+            [Bill(60, "wood", (1, Wood(200, 70)))], [Worker(1, 9)], false);
+
+        Require(plan.Actions.Single().ActionKind == FuelChainActionKind.RefineChemfuel && plan.Alerts.Count == 0,
+            "The 35 chemfuel from one batch covers both 5-unit shortages without another batch or a false blocker.");
+    }
+
+    internal static void InaccessibleMarkedTreeDoesNotCoverShortage()
+    {
+        var tree = new TreeCandidateSnapshot(10, "Oak", 1, 0, 25, true) { HasAnyEligibleCutter = false };
+        var plan = FuelSupplyChainPlanner.Plan(Forecast(shortfall: 5), [tree], [], [Worker(1, 1)], false);
+
+        Require(plan.Actions.Count == 0 && plan.Alerts.Single().Explanation.Contains("reach", StringComparison.Ordinal),
+            "The blocker should identify access or cutter eligibility when a marked tree cannot be cut.");
+    }
+
+    internal static void RefineryCannotBorrowWorkerOrIngredientsFromAnotherBill()
+    {
+        var stockedBill = Bill(60, "stocked", (2, Wood(200, 70)));
+        var workerBill = Bill(60, "assigned");
+        var plan = FuelSupplyChainPlanner.Plan(Forecast("Chemfuel", shortfall: 5), [],
+            [stockedBill, workerBill], [Worker(1, 9)], false);
+
+        Require(plan.Actions.Count == 0 && plan.Alerts.Single().FocusThingId == 60,
+            "A worker eligible only for the unsupplied bill cannot use the stocked bill's ingredients.");
+
+        var staffed = FuelSupplyChainPlanner.Plan(Forecast("Chemfuel", shortfall: 5), [],
+            [stockedBill, workerBill], [Worker(1, 9), Worker(2, 3)], false);
+        Require(staffed.Actions.Single() is { WorkerPawnId: 2, BillLoadId: "stocked" },
+            "The farther worker should receive the specific bill they can run with its available ingredients.");
+    }
+
+    private static RefineryIngredient Wood(int id, int count) => new(id, "WoodLog", count, count, 0);
+
+    private static RefineryBillCandidate Bill(int table, string bill, params (int Worker, RefineryIngredient Input)[] inputs) =>
+        new(table, "Refinery", 10, 0, "Chemfuel", 35, true, bill,
+            inputs.ToDictionary(static p => p.Worker, static p => (IReadOnlyList<RefineryIngredient>)new[] { p.Input }), true);
+
+    private static FuelPowerForecast Pair(FuelPowerForecast first, FuelPowerForecast second,
+        params (string Fuel, int Units)[] stock) => first with
+    {
+        Consumers = [first.Consumers[0], second.Consumers[0] with { ThingId = 51 }],
+        AvailableStock = stock.ToDictionary(static p => p.Fuel, static p => p.Units, StringComparer.Ordinal)
+    };
 
     private static FuelWorkerSnapshot Worker(int id, int x) => new(id, $"Colonist {id}", x, 0, true, true, true);
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using OptimalWork.Core;
 using RimWorld;
 using Verse;
@@ -10,29 +11,52 @@ namespace OptimalWork.RimWorld;
 
 internal static class FuelSupplyChainDispatcher
 {
+    private delegate bool FindBillIngredients(
+        Bill bill, Pawn pawn, Thing table, List<ThingCount> chosen, List<IngredientCount>? missingIngredients);
+
+    private static readonly Lazy<FindBillIngredients?> BillIngredientSearch =
+        new(() => BindVanillaMethod<FindBillIngredients>(typeof(WorkGiver_DoBill), "TryFindBestBillIngredients"));
+    private static readonly Lazy<Func<Pawn, Thing, Thing?>?> FuelSearch =
+        new(() => BindVanillaMethod<Func<Pawn, Thing, Thing?>>(typeof(RefuelWorkGiverUtility), "FindBestFuel"));
+
+    private static readonly Lazy<Func<Pawn, Thing, List<Thing>>?> AtomicFuelSearch =
+        new(() => BindVanillaMethod<Func<Pawn, Thing, List<Thing>>>(typeof(RefuelWorkGiverUtility), "FindAllFuel"));
+
+    private static T? BindVanillaMethod<T>(Type type, string name) where T : Delegate
+    {
+        var parameters = typeof(T).GetMethod("Invoke")!.GetParameters().Select(p => p.ParameterType).ToArray();
+        var method = type.GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic, null, parameters, null);
+        if (method is not null && method.ReturnType == typeof(T).GetMethod("Invoke")!.ReturnType)
+            return method.CreateDelegate<T>();
+
+        Log.Warning($"[OptimalWork] Fuel dispatch could not bind {type.Name}.{name}.");
+        return null;
+    }
+
     internal static void EvaluateAndQueue(
         Map map, OptimalWorkMapComponent component, FuelPowerForecast forecast, AutomationMode mode, int tick)
     {
         var alerts = component.ActiveBlockerAlerts;
         alerts.Clear();
-        var consumers = forecast.Consumers.Where(static p => p.IsCriticalThreat || p.Urgency >= DispatchUrgency.High)
-            .ToDictionary(static p => p.ThingId);
-        if (consumers.Count == 0)
-            return;
+        var consumers = forecast.Consumers.ToDictionary(static p => p.ThingId);
 
         bool allowDesignation = mode == AutomationMode.Auto &&
             LoadedModManager.GetMod<OptimalWorkMod>()?.AllowAutoDesignateTrees == true;
-        var shortfallFuels = consumers.Values.Where(static p => p.UncoveredShortfall > 0 && !p.AutoRefuelBlocked)
-            .Select(static p => p.FuelDefName).ToHashSet(StringComparer.Ordinal);
+        var shortfallFuels = consumers.Values.Where(static p => !p.AutoRefuelBlocked)
+            .GroupBy(static p => p.FuelDefName)
+            .Where(group => group.Any(static p => p.UncoveredShortfall > 0) ||
+                group.Any(static p => p.ReadyForRefuelNow && p.AllocatedStock > 0 &&
+                    (p.IsCriticalThreat || p.Urgency >= DispatchUrgency.High)))
+            .Select(static group => group.Key).ToHashSet(StringComparer.Ordinal);
         var woodFuels = shortfallFuels.Count == 0 ? new HashSet<string>(StringComparer.Ordinal) :
             DefDatabase<ThingDef>.AllDefsListForReading
             .Where(static d => d.plant is { IsTree: true, harvestTag: "Wood", harvestedThingDef: not null })
             .Select(static d => d.plant.harvestedThingDef.defName).Where(shortfallFuels.Contains)
             .ToHashSet(StringComparer.Ordinal);
         var targets = new Dictionary<int, Thing>();
-        var trees = CollectTrees(map, woodFuels, allowDesignation, targets);
+        var trees = CollectTrees(map, woodFuels,
+            allowDesignation && consumers.Values.Any(p => p.IsCriticalThreat && woodFuels.Contains(p.FuelDefName)), targets);
         shortfallFuels.ExceptWith(woodFuels);
-        var refineries = CollectRefineries(map, shortfallFuels, targets);
         var claims = component.Claims;
         var activeClaims = claims.GetActiveClaims().ToDictionary(static c => c.Order.PawnId);
         var workers = new List<FuelWorkerSnapshot>();
@@ -56,16 +80,43 @@ internal static class FuelSupplyChainDispatcher
         }
 
         var assignments = new Dictionary<(FuelChainActionKind, int, int, string), WorkGiver_Scanner?>();
+        var markedTreeScanners = new Dictionary<(int Pawn, int Tree), WorkGiver_Scanner?>();
+        var refillSources = new Dictionary<(int Pawn, int Target), FuelRefillSource>();
+        var billScanners = new Dictionary<(int Pawn, int Table, string Bill), WorkGiver_DoBill>();
+        var refineries = CollectRefineries(map, shortfallFuels, targets, pawns, scanners,
+            (pawn, table, scanner) => CanUseTarget(pawn, table) &&
+                WorkDispatchHook.IsEligibleTarget(pawns[pawn], table, scanner, checkShouldSkip: false), billScanners);
         var plan = FuelSupplyChainPlanner.Plan(forecast, trees, refineries, workers, allowDesignation,
-            CanAssign, woodFuels);
+            refineries.Any(r => r.IngredientsByWorker.Values.Any(items => items.Any(i => i.NutritionPerUnit > 0)))
+                ? SurplusFoodNutrition(map) : 0,
+            CanAssign, woodFuels, (pawn, target) => refillSources.GetValueOrDefault((pawn, target)),
+            (pawn, tree) => GetMarkedTreeScanner(pawn, tree) is not null);
         alerts.AddRange(plan.Alerts);
+
+        var plannedByWorker = plan.Actions.ToDictionary(static action => action.WorkerPawnId);
+        foreach (var claim in activeClaims.Values)
+        {
+            if (claim.Dispatched || claim.Order.Category != AutomationCategory.FuelAndPower)
+                continue;
+
+            var order = claim.Order;
+            if (mode is not (AutomationMode.Recommend or AutomationMode.Auto) ||
+                !plannedByWorker.TryGetValue(order.PawnId, out var action) ||
+                order.Target.ThingId != action.TargetThingId || order.FuelConsumerThingId != action.ConsumerThingId ||
+                order.FuelDefName != action.FuelDefName || order.FuelBillLoadId != action.BillLoadId)
+            {
+                claims.ReleaseClaim(order.OrderId, false, tick);
+            }
+        }
 
         if (mode is not (AutomationMode.Recommend or AutomationMode.Auto))
             return;
 
         foreach (var action in plan.Actions)
         {
-            var scanner = assignments[(action.ActionKind, action.WorkerPawnId, action.TargetThingId, action.FuelDefName)];
+            var scanner = action.ActionKind == FuelChainActionKind.RefineChemfuel
+                ? billScanners.GetValueOrDefault((action.WorkerPawnId, action.TargetThingId, action.BillLoadId!))
+                : assignments.GetValueOrDefault((action.ActionKind, action.WorkerPawnId, action.TargetThingId, action.FuelDefName));
             if (scanner is null)
                 continue;
 
@@ -76,14 +127,22 @@ internal static class FuelSupplyChainDispatcher
                 ExpiresTick: tick + OptimalWorkMapComponent.ForecastIntervalTicks * 2)
             {
                 FuelDefName = action.FuelDefName,
-                FuelConsumerThingId = action.ConsumerThingId
+                FuelConsumerThingId = action.ConsumerThingId,
+                FuelActionKind = action.ActionKind,
+                FuelBillLoadId = action.BillLoadId,
+                FuelIngredients = action.Ingredients,
+                FuelRefillSource = action.RefillSource
             };
             if (action.ActionKind == FuelChainActionKind.AutoDesignateTree &&
-                (!allowDesignation || targets[action.TargetThingId] is not Plant plant ||
+                (!allowDesignation || !consumers[action.ConsumerThingId].IsCriticalThreat || targets[action.TargetThingId] is not Plant plant ||
                  !CanDesignateTree(plant, pawns[action.WorkerPawnId])))
             {
                 continue;
             }
+
+            if (activeClaims.TryGetValue(order.PawnId, out var existing) &&
+                claims.RefreshFuelClaim(existing, order, tick))
+                continue;
 
             if (!claims.TryCreateClaim(order, autoAccepted: mode == AutomationMode.Auto, tick))
                 continue;
@@ -108,33 +167,54 @@ internal static class FuelSupplyChainDispatcher
             }
 
             WorkGiver_Scanner? scanner = null;
-            if (thing is not null)
+            if (thing is not null && CanUseTarget(pawnId, thing))
             {
-                var target = new DispatchTargetKey(DispatchTargetKind.Thing, thingId, thing.Position.x, thing.Position.z);
-                if ((!activeClaims.TryGetValue(pawnId, out var claim) ||
-                     (claim.Order.Category == AutomationCategory.FuelAndPower && claim.Order.Target.ThingId == thingId)) &&
-                    !claims.IsTargetClaimedByOther(target, pawnId, tick) && !claims.IsTargetSnoozed(target, tick))
+                scanner = kind == FuelChainActionKind.CutMarkedTree ? GetMarkedTreeScanner(pawnId, thingId) :
+                    scanners[pawnId].FirstOrDefault(g => kind switch
                 {
-                    scanner = scanners[pawnId].FirstOrDefault(g => kind switch
-                    {
-                        FuelChainActionKind.RefuelDevice => g is WorkGiver_Refuel &&
-                            WorkDispatchHook.IsEligibleTarget(pawn, thing, g) && IsRefuelReady(pawn, thing, g),
-                        FuelChainActionKind.CutMarkedTree => g is WorkGiver_PlantsCut &&
-                            CanCutTree(pawn, thing) && WorkDispatchHook.IsEligibleTarget(pawn, thing, g),
-                        FuelChainActionKind.AutoDesignateTree => g is WorkGiver_PlantsCut &&
-                            thing is Plant tree && CanDesignateTree(tree, pawn) &&
-                            WorkDispatchHook.IsEligibleTarget(pawn, thing, g,
-                                checkCandidateList: false, checkShouldSkip: false),
-                        FuelChainActionKind.RefineChemfuel => g is WorkGiver_DoBill bills &&
-                            WorkDispatchHook.IsEligibleTarget(pawn, thing, g, checkShouldSkip: false) &&
-                            IsRefineryReady(pawn, thing, bills, fuel),
-                        _ => false
-                    });
+                    FuelChainActionKind.RefuelDevice => g is WorkGiver_Refuel &&
+                        WorkDispatchHook.IsEligibleTarget(pawn, thing, g) && IsRefuelReady(pawn, thing, g),
+                    FuelChainActionKind.AutoDesignateTree => g is WorkGiver_PlantsCut &&
+                        thing is Plant tree && CanDesignateTree(tree, pawn) &&
+                        WorkDispatchHook.IsEligibleTarget(pawn, thing, g,
+                            checkCandidateList: false, checkShouldSkip: false),
+                    _ => false
+                });
+                if (scanner is not null && kind == FuelChainActionKind.RefuelDevice)
+                {
+                    var source = GetRefillSource(pawn, thing, fuel);
+                    if (source is null)
+                        scanner = null;
+                    else
+                        refillSources[(pawnId, thingId)] = source;
                 }
             }
 
             assignments.Add(key, scanner);
             return scanner is not null;
+        }
+
+        WorkGiver_Scanner? GetMarkedTreeScanner(int pawnId, int treeId)
+        {
+            var key = (pawnId, treeId);
+            if (markedTreeScanners.TryGetValue(key, out var scanner))
+                return scanner;
+
+            var pawn = pawns[pawnId];
+            var tree = targets[treeId];
+            scanner = CanCutTree(pawn, tree) ? scanners[pawnId].FirstOrDefault(g =>
+                g is WorkGiver_PlantsCut && WorkDispatchHook.IsEligibleTarget(pawn, tree, g)) : null;
+            markedTreeScanners.Add(key, scanner);
+            return scanner;
+        }
+
+        bool CanUseTarget(int pawnId, Thing thing)
+        {
+            var target = new DispatchTargetKey(DispatchTargetKind.Thing, thing.thingIDNumber, thing.Position.x, thing.Position.z);
+            return (!activeClaims.TryGetValue(pawnId, out var claim) ||
+                    (!claim.Dispatched && claim.Order.Category == AutomationCategory.FuelAndPower &&
+                     claim.Order.Target.ThingId == thing.thingIDNumber)) &&
+                !claims.IsTargetClaimedByOther(target, pawnId, tick) && !claims.IsTargetSnoozed(target, tick);
         }
     }
 
@@ -142,16 +222,28 @@ internal static class FuelSupplyChainDispatcher
         thing.TryGetComp<CompRefuelable>() is { allowAutoRefuel: true, ShouldAutoRefuelNow: true } &&
         scanner.HasJobOnThing(pawn, thing, forced: false);
 
-    internal static bool IsCurrentFuelOrder(OptimalWorkMapComponent component, DispatchOrder order, bool isRefuel)
+    internal static bool IsCurrentFuelOrder(OptimalWorkMapComponent component, DispatchOrder order)
     {
         var consumer = component.LastFuelPowerForecast?.Consumers.FirstOrDefault(p => p.ThingId == order.FuelConsumerThingId);
         if (consumer is null || consumer.FuelDefName != order.FuelDefName || consumer.AutoRefuelBlocked ||
-            (!consumer.IsCriticalThreat && consumer.Urgency < DispatchUrgency.High) ||
-            (isRefuel ? !consumer.ReadyForRefuelNow || consumer.AllocatedStock <= 0 : consumer.UncoveredShortfall <= 0))
+            consumer.AllocatedStock + consumer.UncoveredShortfall <= 0 ||
+            (order.FuelActionKind == FuelChainActionKind.RefuelDevice && !consumer.ReadyForRefuelNow) ||
+            (order.FuelActionKind == FuelChainActionKind.AutoDesignateTree && !consumer.IsCriticalThreat))
             return false;
 
         var target = new DispatchTargetKey(DispatchTargetKind.Thing, consumer.ThingId, consumer.CellX, consumer.CellZ);
-        return component.ResolveDispatchTarget(target).Thing?.TryGetComp<CompRefuelable>() is { allowAutoRefuel: true };
+        if (component.ResolveDispatchTarget(target).Thing?.TryGetComp<CompRefuelable>() is not { allowAutoRefuel: true })
+            return false;
+
+        return component.ResolveDispatchTarget(order.Target).Thing switch
+        {
+            Plant plant => plant.CanYieldNow() && (plant.Map.designationManager.DesignationOn(plant, DesignationDefOf.CutPlant)
+                is not null || plant.Map.designationManager.DesignationOn(plant, DesignationDefOf.HarvestPlant) is not null),
+            Building_WorkTable table when order.FuelBillLoadId is { } billId =>
+                HasPower(table) && table.BillStack.Bills.Any(bill => bill.GetUniqueLoadID() == billId && HasEligibleBill(bill)),
+            Thing => order.FuelActionKind == FuelChainActionKind.RefuelDevice,
+            _ => false
+        };
     }
 
     internal static bool CanCutTree(Pawn pawn, Thing thing) =>
@@ -213,79 +305,207 @@ internal static class FuelSupplyChainDispatcher
         }
     }
 
-    private static List<RefineryCandidateSnapshot> CollectRefineries(
-        Map map, HashSet<string> fuels, Dictionary<int, Thing> targets)
+    private static List<RefineryBillCandidate> CollectRefineries(
+        Map map, HashSet<string> fuels, Dictionary<int, Thing> targets, Dictionary<int, Pawn> pawns,
+        Dictionary<int, WorkGiver_Scanner[]> scanners, Func<int, Thing, WorkGiver_DoBill, bool> canUseTable,
+        Dictionary<(int Pawn, int Table, string Bill), WorkGiver_DoBill> billScanners)
     {
-        var candidates = new List<RefineryCandidateSnapshot>();
+        var candidates = new List<RefineryBillCandidate>();
         if (fuels.Count == 0)
             return candidates;
 
         var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
+        var chosen = new List<ThingCount>();
+        int tick = Find.TickManager.TicksGame;
         foreach (var building in map.listerBuildings.allBuildingsColonist)
         {
             if (building is not Building_WorkTable { Spawned: true } table || table.IsForbidden(Faction.OfPlayer))
                 continue;
 
-            foreach (string fuel in fuels)
+            var recipes = table.def.AllRecipes.Where(recipe => fuels.Any(fuel => Output(recipe, fuel) > 0)).ToArray();
+            if (recipes.Length == 0)
+                continue;
+
+            int tableId = table.thingIDNumber;
+            string label = table.LabelCap.ToString();
+            bool powered = HasPower(table);
+            targets.TryAdd(tableId, table);
+            var bills = table.BillStack.Bills.Where(HasEligibleBill).ToArray();
+            var sources = new Dictionary<Bill, Dictionary<int, IReadOnlyList<RefineryIngredient>>>();
+            var staffed = new HashSet<Bill>();
+            if (powered && table.CurrentlyUsableForBills() && table.GetComp<CompRefuelable>() is not { HasFuel: false })
             {
-                var recipe = table.def.AllRecipes.FirstOrDefault(r => Output(r, fuel) > 0);
-                if (recipe is null)
-                    continue;
-
-                bool powered = HasPower(table);
-                bool eligible = false;
-                bool hasStock = false;
-                foreach (var bill in table.BillStack.Bills)
+                foreach (var (pawnId, pawn) in pawns)
                 {
-                    if (Output(bill.recipe, fuel) <= 0 || !HasEligibleBill(bill))
-                        continue;
-
-                    recipe = bill.recipe;
-                    eligible = true;
-                    if (HasStock(map, table, bill, reserved))
+                    foreach (var scanner in scanners[pawnId].OfType<WorkGiver_DoBill>())
                     {
-                        hasStock = true;
-                        break;
+                        if (!canUseTable(pawnId, table, scanner) || !scanner.ThingIsUsableBillGiver(table))
+                            continue;
+
+                        foreach (var bill in bills)
+                        {
+                            if (!CanRunBill(pawn, bill, scanner, tick))
+                                continue;
+
+                            staffed.Add(bill);
+                            chosen.Clear();
+                            if (BillIngredientSearch.Value?.Invoke(bill, pawn, table, chosen, null) != true)
+                                continue;
+
+                            // Vanilla can select this bill first. A later bill cannot inherit its worker or inputs.
+                            if (fuels.Any(fuel => Output(bill.recipe, fuel) > 0) &&
+                                chosen.All(item => !reserved.Contains(item.Thing) && !item.Thing.IsForbidden(Faction.OfPlayer)))
+                            {
+                                if (!sources.TryGetValue(bill, out var byWorker))
+                                    sources.Add(bill, byWorker = new());
+                                if (byWorker.TryAdd(pawnId, chosen.GroupBy(item => item.Thing).Select(group =>
+                                    new RefineryIngredient(group.Key.thingIDNumber, group.Key.def.defName,
+                                        group.Sum(item => item.Count), group.Key.stackCount, FoodNutritionPerUnit(group.Key)))
+                                    .ToArray()))
+                                    billScanners.Add((pawnId, tableId, bill.GetUniqueLoadID()), scanner);
+                            }
+                            break;
+                        }
                     }
                 }
+            }
 
-                targets.TryAdd(table.thingIDNumber, table);
-                double requiredWood = recipe.ingredients.Where(i => i.IsFixedIngredient && i.FixedIngredient == ThingDefOf.WoodLog)
-                    .Sum(i => (double)i.CountRequiredOfFor(ThingDefOf.WoodLog, recipe, null));
-                candidates.Add(new(table.thingIDNumber, table.LabelCap.ToString(), table.Position.x, table.Position.z,
-                    fuel, Output(recipe, fuel), requiredWood, powered, eligible, hasStock, null));
+            foreach (string fuel in fuels)
+            {
+                int output = recipes.Max(recipe => Output(recipe, fuel));
+                if (output <= 0)
+                    continue;
+
+                bool hasBill = false;
+                foreach (var bill in bills)
+                {
+                    int batchOutput = Output(bill.recipe, fuel);
+                    if (batchOutput <= 0)
+                        continue;
+
+                    hasBill = true;
+                    candidates.Add(new(tableId, label, table.Position.x, table.Position.z, fuel, batchOutput, powered,
+                        bill.GetUniqueLoadID(), sources.GetValueOrDefault(bill) ?? new(), staffed.Contains(bill)));
+                }
+
+                if (!hasBill)
+                    candidates.Add(new(tableId, label, table.Position.x, table.Position.z, fuel, output, powered,
+                        null, new Dictionary<int, IReadOnlyList<RefineryIngredient>>(), false));
             }
         }
 
         return candidates;
     }
 
-    internal static bool IsRefineryReady(Pawn pawn, Thing thing, WorkGiver_DoBill scanner, string fuel)
+    internal static bool IsRefineryReady(Pawn pawn, Thing thing, WorkGiver_DoBill scanner, DispatchOrder order)
     {
         if (thing is not Building_WorkTable table || !HasPower(table) || !table.CurrentlyUsableForBills() ||
-            table.GetComp<CompRefuelable>() is { HasFuel: false } ||
-            !scanner.ThingIsUsableBillGiver(table))
+            table.GetComp<CompRefuelable>() is { HasFuel: false } || !scanner.ThingIsUsableBillGiver(table) ||
+            order.FuelBillLoadId is not string billId || order.FuelDefName is not string fuel ||
+            order.FuelIngredients is not { } ingredients)
             return false;
 
-        // Vanilla selects a bill in stack order. Leave mixed-output tables to vanilla if a competing
-        // bill could run first or if the selected fuel bill fails vanilla ingredient/path checks.
-        bool found = false;
+        var chosen = new List<ThingCount>();
         foreach (var bill in table.BillStack.Bills)
         {
-            if (bill.suspended || bill.deleted ||
-                (bill.recipe.requiredGiverWorkType is { } workType && workType != scanner.def.workType))
+            if (!HasEligibleBill(bill) || !CanRunBill(pawn, bill, scanner, Find.TickManager.TicksGame))
                 continue;
 
-            if (Output(bill.recipe, fuel) <= 0)
+            chosen.Clear();
+            if (BillIngredientSearch.Value?.Invoke(bill, pawn, table, chosen, null) != true)
+                continue;
+
+            if (bill.GetUniqueLoadID() != billId || Output(bill.recipe, fuel) <= 0 ||
+                !MatchesIngredients(chosen.Select(item => (item.Thing, item.Count)), ingredients))
                 return false;
 
-            if (HasEligibleBill(bill) && bill.nextTickToSearchForIngredients <= Find.TickManager.TicksGame &&
-                CanStartProductionBill(pawn, bill))
-                found = true;
+            double nutrition = chosen.Sum(item => FoodNutritionPerUnit(item.Thing) * item.Count);
+            return nutrition <= 0 || nutrition <= SurplusFoodNutrition(pawn.Map);
+        }
+        return false;
+    }
+
+    internal static bool MatchesFuelJob(Job job, DispatchOrder order)
+    {
+        if (order.FuelActionKind == FuelChainActionKind.RefuelDevice)
+        {
+            if (order.FuelRefillSource is not { } plannedSource)
+                return false;
+
+            return job.targetQueueB is { } queue
+                ? plannedSource.StackIds.SequenceEqual(queue.Select(target => target.Thing?.thingIDNumber ?? -1))
+                : plannedSource.StackIds.Count == 1 && job.targetB.Thing?.thingIDNumber == plannedSource.StackIds[0];
         }
 
-        return found;
+        if (order.FuelActionKind != FuelChainActionKind.RefineChemfuel)
+            return true;
+
+        if (job.bill?.GetUniqueLoadID() != order.FuelBillLoadId ||
+            order.FuelIngredients is not { } planned)
+            return false;
+
+        if (job.targetQueueB is not { } targets || job.countQueue is not { } counts)
+            return planned.Count == 0;
+
+        return targets.Count == counts.Count && targets.All(t => t.Thing is not null) &&
+            MatchesIngredients(targets.Select((target, index) => (target.Thing!, counts[index])), planned);
     }
+
+    private static bool MatchesIngredients(IEnumerable<(Thing Thing, int Count)> actual,
+        IReadOnlyList<RefineryIngredient> planned) =>
+        actual.GroupBy(item => item.Thing.thingIDNumber).All(group => planned.Any(i =>
+            i.StackId == group.Key && i.Units >= group.Sum(item => item.Count)));
+
+    internal static bool MatchesRefillSource(Pawn pawn, Thing target, DispatchOrder order) =>
+        order.FuelRefillSource is { } planned && order.FuelDefName is { } fuel &&
+        GetRefillSource(pawn, target, fuel) is { } source && planned.StackIds.SequenceEqual(source.StackIds);
+
+    private static FuelRefillSource? GetRefillSource(Pawn pawn, Thing target, string fuel)
+    {
+        if (target.TryGetComp<CompRefuelable>() is { Props.atomicFueling: true })
+        {
+            var stacks = AtomicFuelSearch.Value?.Invoke(pawn, target);
+            return stacks is { Count: > 0 } && stacks.All(IsUsable)
+                ? new(stacks.Select(stack => stack.thingIDNumber).ToArray(), stacks.Sum(stack => stack.stackCount))
+                : null;
+        }
+
+        return FuelSearch.Value?.Invoke(pawn, target) is { } singleStack && IsUsable(singleStack)
+            ? new([singleStack.thingIDNumber], singleStack.stackCount) : null;
+
+        bool IsUsable(Thing stack) => stack.def.defName == fuel && !stack.IsForbidden(Faction.OfPlayer) &&
+            !pawn.Map.reservationManager.IsReserved(stack);
+    }
+
+    private static double FoodNutritionPerUnit(Thing thing) =>
+        thing.def.ingestible is not null && ThingDefOf.Human.race.CanEverEat(thing)
+            ? thing.GetStatValue(StatDefOf.Nutrition) : 0;
+
+    private static double SurplusFoodNutrition(Map map)
+    {
+        var colonists = map.mapPawns.FreeColonistsSpawned;
+        double reserve = colonists.Sum(pawn => pawn.needs.food is { } need
+            ? (double)need.FoodFallPerTickAssumingCategory(HungerCategory.Fed, ignoreMalnutrition: true) * GenDate.TicksPerDay : 0);
+        var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
+        double stock = 0;
+        foreach (var thing in map.listerThings.ThingsInGroup(ThingRequestGroup.FoodSourceNotPlantOrTree))
+        {
+            if (!thing.Spawned || reserved.Contains(thing) || thing.IsForbidden(Faction.OfPlayer))
+                continue;
+
+            double nutrition = FoodNutritionPerUnit(thing);
+            if (nutrition > 0 && colonists.Any(pawn => !pawn.Downed && pawn.RaceProps.CanEverEat(thing) &&
+                !thing.IsForbidden(pawn) && !thing.Position.IsForbidden(pawn) &&
+                pawn.CanReach(thing, PathEndMode.ClosestTouch, Danger.Some)))
+                stock += nutrition * thing.stackCount;
+        }
+
+        return Math.Max(0, stock - reserve);
+    }
+
+    private static bool CanRunBill(Pawn pawn, Bill bill, WorkGiver_DoBill scanner, int tick) =>
+        (bill.recipe.requiredGiverWorkType is not { } workType || workType == scanner.def.workType) &&
+        bill.nextTickToSearchForIngredients <= tick && CanStartProductionBill(pawn, bill);
 
     private static bool HasPower(Building_WorkTable table) =>
         table.GetComp<CompPowerTrader>() is not { PowerOn: false };
@@ -312,63 +532,4 @@ internal static class FuelSupplyChainDispatcher
     private static int Output(RecipeDef recipe, string fuel) =>
         recipe.products?.FirstOrDefault(p => p.thingDef.defName == fuel)?.count ?? 0;
 
-    private static bool HasStock(Map map, Building_WorkTable table, Bill bill, HashSet<Thing> reserved)
-    {
-        var recipe = bill.recipe;
-        var allocated = new Dictionary<Thing, int>();
-        foreach (var ingredient in recipe.ingredients)
-        {
-            double demand = recipe.Worker.GetIngredientCount(ingredient, bill);
-            if (demand <= 0)
-                continue;
-
-            foreach (var def in ingredient.filter.AllowedThingDefs)
-            {
-                double value = recipe.IngredientValueGetter.ValuePerUnitOf(def);
-                if (value <= 0)
-                    continue;
-
-                int needed = recipe.allowMixingIngredients ? 0 : ingredient.CountRequiredOfFor(def, recipe, bill);
-                var selected = recipe.allowMixingIngredients ? null : new List<(Thing Stack, int Count)>();
-                foreach (var stack in map.listerThings.ThingsOfDef(def))
-                {
-                    if (!stack.Spawned || reserved.Contains(stack) || stack.IsForbidden(Faction.OfPlayer) ||
-                        !stack.Position.InHorDistOf(table.Position, bill.ingredientSearchRadius) ||
-                        !ingredient.filter.Allows(stack) || !bill.IsFixedOrAllowedIngredient(stack))
-                        continue;
-
-                    int available = stack.stackCount - allocated.GetValueOrDefault(stack);
-                    if (recipe.allowMixingIngredients)
-                    {
-                        int take = Math.Min(available, (int)Math.Ceiling(demand / value));
-                        allocated[stack] = allocated.GetValueOrDefault(stack) + take;
-                        demand -= take * value;
-                        if (demand <= 0.0001)
-                            break;
-                    }
-                    else
-                    {
-                        int take = Math.Min(available, needed);
-                        selected!.Add((stack, take));
-                        needed -= take;
-                        if (needed == 0)
-                        {
-                            foreach (var (chosen, units) in selected)
-                                allocated[chosen] = allocated.GetValueOrDefault(chosen) + units;
-                            demand = 0;
-                            break;
-                        }
-                    }
-                }
-
-                if (demand <= 0.0001)
-                    break;
-            }
-
-            if (demand > 0.0001)
-                return false;
-        }
-
-        return true;
-    }
 }

@@ -4,6 +4,7 @@ using System.Linq;
 using OptimalWork.Core;
 using RimWorld;
 using Verse;
+using Verse.AI;
 
 namespace OptimalWork.RimWorld;
 
@@ -38,6 +39,13 @@ internal sealed class FuelPowerCollector
         var consumers = new List<FuelConsumerSnapshot>();
         var stocks = new Dictionary<ThingDef, int>();
         var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
+        var refuelers = map.mapPawns.FreeColonistsSpawned.Where(pawn =>
+            WorkDispatchHook.CanSelectWork(pawn) && pawn.CurJob?.playerForced != true &&
+            pawn.workSettings is { EverWork: true, Initialized: true } work &&
+            work.WorkGiversInOrderNormal.Any(giver => giver is WorkGiver_Refuel scanner &&
+                giver.def.workType is { } workType && work.GetPriority(workType) > 0 &&
+                !pawn.WorkTypeIsDisabled(workType) && !pawn.WorkTagIsDisabled(giver.def.workTags) &&
+                scanner.MissingRequiredCapacity(pawn) is null)).ToArray();
         var readinessVetoes = new HashSet<int>();
         var nextSamples = new Dictionary<int, FuelSample>(useSamples.Count);
         bool raining = map.weatherManager.RainRate > 0.4f;
@@ -69,7 +77,7 @@ internal sealed class FuelPowerCollector
             if (props.consumeFuelOnlyWhenPowered && (brokenDown || power?.PowerOn != true))
                 continue;
 
-            var fuelDef = SelectFuel(map, filter, stocks, reserved);
+            var fuelDef = SelectFuel(map, filter, stocks, reserved, refuelers);
             if (fuelDef is null)
                 continue;
 
@@ -93,7 +101,8 @@ internal sealed class FuelPowerCollector
                 intermittent ? FuelConsumptionKind.UseDependent : FuelConsumptionKind.Continuous,
                 duty, raining && props.fuelConsumptionPerTickInRain > 0 && !map.roofGrid.Roofed(building.Position),
                 props.fuelConsumptionPerTickInRain * (double)GenDate.TicksPerDay,
-                directCritical, netId, ratedWatts, liveWatts, props.FuelMultiplierCurrentDifficulty, brokenDown));
+                directCritical, netId, ratedWatts, liveWatts, props.FuelMultiplierCurrentDifficulty, brokenDown,
+                refuelable.GetFuelCountToFullyRefuel()));
         }
 
         useSamples = nextSamples;
@@ -183,7 +192,7 @@ internal sealed class FuelPowerCollector
         Map map,
         ThingFilter filter,
         Dictionary<ThingDef, int> stocks,
-        HashSet<Thing> reserved)
+        HashSet<Thing> reserved, Pawn[] refuelers)
     {
         ThingDef? selected = null;
         int bestStock = -1;
@@ -198,7 +207,9 @@ internal sealed class FuelPowerCollector
                 units = 0;
                 foreach (var stack in map.listerThings.ThingsOfDef(def))
                 {
-                    if (stack.Spawned && !stack.IsForbidden(Faction.OfPlayer) && !reserved.Contains(stack))
+                    if (stack.Spawned && !stack.IsForbidden(Faction.OfPlayer) &&
+                        !reserved.Contains(stack) && refuelers.Any(pawn => !stack.IsForbidden(pawn) &&
+                            !stack.Position.IsForbidden(pawn) && pawn.CanReach(stack, PathEndMode.ClosestTouch, Danger.Some)))
                         units += stack.stackCount;
                 }
 

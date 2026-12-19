@@ -27,6 +27,9 @@ public sealed class OptimalWorkMod : Mod
     internal int MaxEmergencyDoctors => settings.MaxEmergencyDoctors;
     internal bool ShowStatusPanel => settings.ShowStatusPanel;
 
+    internal AutomationMode? GetEffectiveMode(AutomationMode globalMode, AutomationCategory category) =>
+        settings.GetEffectiveMode(globalMode, category);
+
     internal AutomationPolicy GetPolicy(AutomationMode globalMode) => settings.ToPolicy(globalMode);
 
     public override void DoSettingsWindowContents(Rect inRect)

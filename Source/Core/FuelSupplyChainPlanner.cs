@@ -8,143 +8,246 @@ public static class FuelSupplyChainPlanner
 {
     public static FuelSupplyChainPlan Plan(
         FuelPowerForecast forecast, IReadOnlyList<TreeCandidateSnapshot> trees,
-        IReadOnlyList<RefineryCandidateSnapshot> refineries, IReadOnlyList<FuelWorkerSnapshot> workers,
-        bool allowAutoDesignateTrees) =>
-        Plan(forecast, trees, refineries, workers, allowAutoDesignateTrees, null, null);
+        IReadOnlyList<RefineryBillCandidate> refineries, IReadOnlyList<FuelWorkerSnapshot> workers,
+        bool allowAutoDesignateTrees, double surplusFoodNutrition = 0) =>
+        Plan(forecast, trees, refineries, workers, allowAutoDesignateTrees, surplusFoodNutrition, null, null, null, null);
 
     internal static FuelSupplyChainPlan Plan(
         FuelPowerForecast forecast, IReadOnlyList<TreeCandidateSnapshot> trees,
-        IReadOnlyList<RefineryCandidateSnapshot> refineries, IReadOnlyList<FuelWorkerSnapshot> workers,
-        bool allowAutoDesignateTrees, Func<FuelChainActionKind, int, int, string, bool>? canAssign,
-        IReadOnlySet<string>? woodFuels)
+        IReadOnlyList<RefineryBillCandidate> refineries, IReadOnlyList<FuelWorkerSnapshot> workers,
+        bool allowAutoDesignateTrees, double surplusFoodNutrition,
+        Func<FuelChainActionKind, int, int, string, bool>? canAssign, IReadOnlySet<string>? woodFuels,
+        Func<int, int, FuelRefillSource?>? getRefillSource, Func<int, int, bool>? canCutMarkedTree)
     {
         var actions = new List<FuelChainAction>();
         var alerts = new List<ColonyBlockerAlert>();
         var usedWorkers = new HashSet<int>();
         var usedTargets = new HashSet<int>();
-
-        foreach (var consumer in forecast.Consumers
-            .Where(static p => p.IsCriticalThreat || p.Urgency >= DispatchUrgency.High)
+        var usedStacks = new HashSet<int>();
+        var pendingProducedByFuel = new Dictionary<string, long>(StringComparer.Ordinal);
+        var stock = forecast.AvailableStock is { } available
+            ? new Dictionary<string, int>(available, StringComparer.Ordinal)
+            : forecast.Consumers.GroupBy(static p => p.FuelDefName)
+                .ToDictionary(static g => g.Key, static g => g.Sum(p => p.AllocatedStock), StringComparer.Ordinal);
+        var consumers = forecast.Consumers
             .OrderByDescending(static p => p.IsCriticalThreat)
             .ThenBy(static p => p.HoursRemaining)
-            .ThenBy(static p => p.ThingId))
+            .ThenBy(static p => p.ThingId);
+        var shortages = new List<(ConsumerFuelProjection Consumer, int Units)>();
+
+        // Reserve existing fuel before budgeting production inputs. Vanilla takes a full refill.
+        foreach (var consumer in consumers)
         {
-            string fuel = consumer.FuelDefName;
+            int demand = consumer.AllocatedStock + consumer.UncoveredShortfall;
+            if (!consumer.IsCriticalThreat && consumer.Urgency < DispatchUrgency.High && demand == 0)
+                continue;
+
             if (consumer.AutoRefuelBlocked)
             {
-                Block("auto-refuel", $"{consumer.Label}: auto-refuel disabled",
-                    $"Enable auto-refuel on {consumer.Label} or refuel it manually.");
+                if (consumer.IsCriticalThreat || consumer.Urgency >= DispatchUrgency.High)
+                    Block(consumer, "auto-refuel", $"{consumer.Label}: auto-refuel disabled",
+                        $"Enable auto-refuel on {consumer.Label} or refuel it manually.");
                 continue;
             }
 
-            if (consumer.ReadyForRefuelNow && consumer.AllocatedStock > 0)
-                Assign(FuelChainActionKind.RefuelDevice, consumer.ThingId, consumer.CellX, consumer.CellZ, consumer.Label);
+            string fuel = consumer.FuelDefName;
+            int availableUnits = stock.GetValueOrDefault(fuel);
+            int covered = Math.Min(demand, availableUnits);
+            int debit = covered;
+            if (covered > 0 && consumer.ReadyForRefuelNow &&
+                (consumer.IsCriticalThreat || consumer.Urgency >= DispatchUrgency.High))
+            {
+                var target = consumer.ThingId;
+                foreach (var worker in OrderedWorkers(consumer.CellX, consumer.CellZ))
+                {
+                    if (!worker.CanRefuel || !CanAssign(FuelChainActionKind.RefuelDevice, worker.PawnId, target, fuel))
+                        continue;
 
-            int shortfall = consumer.UncoveredShortfall;
-            if (shortfall <= 0)
+                    var source = getRefillSource?.Invoke(worker.PawnId, target);
+                    if (getRefillSource is not null && (source is null || source.StackIds.Any(usedStacks.Contains)))
+                        continue;
+
+                    debit = Math.Max(covered, Math.Min(availableUnits, consumer.FullRefillItems));
+                    if (source is not null)
+                    {
+                        usedStacks.UnionWith(source.StackIds);
+                        covered = Math.Min(covered, source.Units);
+                    }
+                    Add(consumer, FuelChainActionKind.RefuelDevice, worker, target, consumer.CellX, consumer.CellZ,
+                        consumer.Label, refillSource: source);
+                    break;
+                }
+            }
+
+            stock[fuel] = availableUnits - debit;
+            if (covered < demand)
+                shortages.Add((consumer, demand - covered));
+        }
+
+        foreach (var (consumer, units) in shortages)
+        {
+            string fuel = consumer.FuelDefName;
+            long produced = pendingProducedByFuel.GetValueOrDefault(fuel);
+            long remaining = units - produced;
+            pendingProducedByFuel[fuel] = Math.Max(0, -remaining);
+            if (remaining <= 0)
                 continue;
 
             if (fuel == "WoodLog" || woodFuels?.Contains(fuel) == true || trees.Any(t => t.FuelDefName == fuel))
             {
-                long markedSupply = 0;
                 var candidates = trees.Where(t => t.FuelDefName == fuel && t.EstimatedWoodYield > 0 &&
                         !usedTargets.Contains(t.ThingId))
                     .OrderBy(t => Distance(t.CellX, t.CellZ, consumer.CellX, consumer.CellZ))
                     .ThenBy(static t => t.ThingId).ToArray();
+                bool inaccessibleMarkedTree = false;
+                long markedSupply = 0;
                 foreach (var tree in candidates.Where(static t => t.IsMarkedForCut))
                 {
+                    var eligible = workers.Where(w => w.CanCutPlants && tree.HasAnyEligibleCutter &&
+                        (canCutMarkedTree?.Invoke(w.PawnId, tree.ThingId) ??
+                            CanAssign(FuelChainActionKind.CutMarkedTree, w.PawnId, tree.ThingId, fuel))).ToArray();
+                    if (eligible.Length == 0)
+                    {
+                        inaccessibleMarkedTree = true;
+                        continue;
+                    }
+
+                    var worker = eligible.Where(w => !usedWorkers.Contains(w.PawnId) &&
+                            CanAssign(FuelChainActionKind.CutMarkedTree, w.PawnId, tree.ThingId, fuel))
+                        .OrderBy(w => Distance(w.CellX, w.CellZ, tree.CellX, tree.CellZ))
+                        .ThenBy(static w => w.PawnId).FirstOrDefault();
+                    if (worker is not null)
+                        Add(consumer, FuelChainActionKind.CutMarkedTree, worker, tree.ThingId, tree.CellX, tree.CellZ, tree.Label);
+                    else
+                        usedTargets.Add(tree.ThingId); // An eligible cutter can return for this existing designation.
+
                     markedSupply += tree.EstimatedWoodYield;
-                    if (Assign(FuelChainActionKind.CutMarkedTree, tree.ThingId, tree.CellX, tree.CellZ, tree.Label))
-                        shortfall -= tree.EstimatedWoodYield;
-                    if (shortfall <= 0)
+                    remaining -= tree.EstimatedWoodYield;
+                    if (remaining <= 0)
                         break;
                 }
 
-                // Existing marked supply still counts when there are fewer cutters than trees this pass.
-                long remaining = Math.Min(shortfall, consumer.UncoveredShortfall - markedSupply);
-                if (allowAutoDesignateTrees && remaining > 0)
+                if (allowAutoDesignateTrees && consumer.IsCriticalThreat && remaining > 0)
                 {
                     foreach (var tree in candidates.Where(static t => !t.IsMarkedForCut))
                     {
-                        if (Assign(FuelChainActionKind.AutoDesignateTree, tree.ThingId, tree.CellX, tree.CellZ, tree.Label))
-                            remaining -= tree.EstimatedWoodYield;
+                        var worker = OrderedWorkers(tree.CellX, tree.CellZ).FirstOrDefault(w => w.CanCutPlants &&
+                            CanAssign(FuelChainActionKind.AutoDesignateTree, w.PawnId, tree.ThingId, fuel));
+                        if (worker is null)
+                            continue;
+
+                        Add(consumer, FuelChainActionKind.AutoDesignateTree, worker, tree.ThingId, tree.CellX, tree.CellZ, tree.Label);
+                        remaining -= tree.EstimatedWoodYield;
                         if (remaining <= 0)
                             break;
                     }
                 }
 
-                if (remaining > 0)
+                if (remaining <= 0)
+                    pendingProducedByFuel[fuel] = -remaining;
+                else if (inaccessibleMarkedTree)
+                    Block(consumer, "trees", $"{consumer.Label}: marked trees need an eligible cutter",
+                        $"Allow a plant cutter to reach and cut the marked trees, or mark reachable trees to supply {remaining} {fuel}.");
+                else
                 {
                     string cause = markedSupply == 0 ? "no trees marked for cutting" : "too few trees marked for cutting";
-                    Block("trees", $"{consumer.Label}: {cause}",
+                    Block(consumer, "trees", $"{consumer.Label}: {cause}",
                         $"Mark more mature trees for cutting to cover the remaining {remaining} {fuel} needed by {consumer.Label}.");
                 }
                 continue;
             }
 
             var matching = refineries.Where(r => r.OutputFuelDefName == fuel && r.OutputPerBatch > 0).ToArray();
-            var ready = matching.Where(static r => r.IsPowered && r.HasEligibleBill && r.HasUncommittedIngredients)
-                .Where(r => !usedTargets.Contains(r.TableThingId)).ToArray();
-            var batch = (from refinery in ready
-                         from worker in workers
-                         where worker.CanRefine && !usedWorkers.Contains(worker.PawnId) &&
-                             (canAssign?.Invoke(FuelChainActionKind.RefineChemfuel, worker.PawnId, refinery.TableThingId, fuel) ?? true)
-                         orderby Distance(worker.CellX, worker.CellZ, refinery.CellX, refinery.CellZ),
-                             refinery.TableThingId, worker.PawnId
-                         select refinery).FirstOrDefault();
-            if (batch is not null)
+            var options = (from batch in matching
+                           where batch.IsPowered && batch.BillLoadId is not null
+                           from worker in workers
+                           where worker.CanRefine && batch.IngredientsByWorker.ContainsKey(worker.PawnId)
+                           orderby Distance(worker.CellX, worker.CellZ, batch.CellX, batch.CellZ),
+                               batch.TableThingId, worker.PawnId
+                           select (Batch: batch, Worker: worker)).ToArray();
+            foreach (var (batch, worker) in options)
             {
-                Assign(FuelChainActionKind.RefineChemfuel, batch.TableThingId, batch.CellX, batch.CellZ, batch.TableLabel);
+                if (usedWorkers.Contains(worker.PawnId) || usedTargets.Contains(batch.TableThingId))
+                    continue;
+
+                var ingredients = batch.IngredientsByWorker[worker.PawnId];
+                var totals = ingredients.GroupBy(static i => i.DefName)
+                    .ToDictionary(static g => g.Key, static g => g.Sum(i => i.Units), StringComparer.Ordinal);
+                double nutrition = ingredients.Sum(i => i.NutritionPerUnit * i.Units);
+                if (nutrition > surplusFoodNutrition ||
+                    ingredients.Any(i => usedStacks.Contains(i.StackId) || i.Units > i.StackUnits) ||
+                    totals.Any(pair => stock.TryGetValue(pair.Key, out int availableUnits) && pair.Value > availableUnits))
+                    continue;
+
+                surplusFoodNutrition -= nutrition;
+                foreach (var ingredient in ingredients)
+                    usedStacks.Add(ingredient.StackId);
+                foreach (var (def, count) in totals)
+                    if (stock.TryGetValue(def, out int availableUnits))
+                        stock[def] = availableUnits - count;
+
+                Add(consumer, FuelChainActionKind.RefineChemfuel, worker, batch.TableThingId,
+                    batch.CellX, batch.CellZ, batch.TableLabel, batch.BillLoadId, ingredients);
+                remaining -= batch.OutputPerBatch;
+                if (remaining <= 0)
+                    break;
+            }
+
+            if (remaining <= 0)
+            {
+                pendingProducedByFuel[fuel] = -remaining;
                 continue;
             }
 
             var blocker = matching.OrderByDescending(static r => r.IsPowered)
-                .ThenByDescending(static r => r.HasEligibleBill)
+                .ThenByDescending(static r => r.BillLoadId is not null)
+                .ThenByDescending(static r => r.HasUncommittedIngredients)
                 .ThenBy(r => Distance(r.CellX, r.CellZ, consumer.CellX, consumer.CellZ))
                 .ThenBy(static r => r.TableThingId).FirstOrDefault();
             if (blocker is null)
-                Block("refinery", $"{consumer.Label}: no {fuel} producer", $"Provide a supply of {fuel} for {consumer.Label}.");
+                Block(consumer, "refinery", $"{consumer.Label}: no {fuel} producer", $"Provide a supply of {fuel} for {consumer.Label}.");
             else if (!blocker.IsPowered)
-                Block("refinery", $"{blocker.TableLabel}: unpowered refinery",
-                    blocker.BlockerReason ?? $"Restore power to {blocker.TableLabel} to produce {fuel}.", blocker.TableThingId);
-            else if (!blocker.HasEligibleBill)
-                Block("refinery", $"{blocker.TableLabel}: no eligible bill",
-                    blocker.BlockerReason ?? $"Add or enable a bill for {fuel} at {blocker.TableLabel}.", blocker.TableThingId);
-            else if (!blocker.HasUncommittedIngredients)
-                Block("refinery", $"{blocker.TableLabel}: insufficient uncommitted ingredients",
-                    blocker.BlockerReason ?? $"Supply permitted, unreserved ingredients to {blocker.TableLabel}.", blocker.TableThingId);
-            else if (ready.Length > 0)
-                Block("refinery", $"{blocker.TableLabel}: no available refinery worker",
-                    $"Assign an eligible colonist to the work that produces {fuel} at {blocker.TableLabel}.", blocker.TableThingId);
-
-            bool Assign(FuelChainActionKind kind, int target, int x, int z, string label)
-            {
-                if (usedTargets.Contains(target))
-                    return false;
-
-                var worker = workers.Where(w => !usedWorkers.Contains(w.PawnId) && (kind switch
-                    {
-                        FuelChainActionKind.RefuelDevice => w.CanRefuel,
-                        FuelChainActionKind.RefineChemfuel => w.CanRefine,
-                        _ => w.CanCutPlants
-                    }) && (canAssign?.Invoke(kind, w.PawnId, target, fuel) ?? true))
-                    .OrderBy(w => Distance(w.CellX, w.CellZ, x, z)).ThenBy(static w => w.PawnId).FirstOrDefault();
-                if (worker is null)
-                    return false;
-
-                usedWorkers.Add(worker.PawnId);
-                usedTargets.Add(target);
-                actions.Add(new(kind, worker.PawnId, worker.PawnName, target, x, z, label, fuel,
-                    consumer.Urgency, $"{consumer.Label}: {consumer.Reason}") { ConsumerThingId = consumer.ThingId });
-                return true;
-            }
-
-            void Block(string kind, string label, string explanation, int? focus = null) =>
-                alerts.Add(new($"fuel:{consumer.ThingId}:{kind}", label, explanation,
-                    consumer.IsCriticalThreat, focus ?? consumer.ThingId));
+                Block(consumer, "refinery", $"{blocker.TableLabel}: unpowered refinery",
+                    $"Restore power to {blocker.TableLabel} to produce {fuel}.", blocker.TableThingId);
+            else if (blocker.BillLoadId is null)
+                Block(consumer, "refinery", $"{blocker.TableLabel}: no eligible bill",
+                    $"Add or enable a bill for {fuel} at {blocker.TableLabel}.", blocker.TableThingId);
+            else if (options.Length > 0 || matching.Any(r => r.IsPowered && r.HasEligibleWorker))
+                Block(consumer, "refinery", $"{blocker.TableLabel}: insufficient uncommitted ingredients or capacity",
+                    $"Supply permitted, unreserved ingredients above the one-day food reserve and keep an eligible worker available at {blocker.TableLabel}.",
+                    blocker.TableThingId);
+            else
+                Block(consumer, "refinery", $"{blocker.TableLabel}: no available refinery worker",
+                    $"Assign an eligible colonist to the bill that produces {fuel} at {blocker.TableLabel}.", blocker.TableThingId);
         }
 
         return new(actions, alerts);
+
+        bool CanAssign(FuelChainActionKind kind, int pawn, int target, string fuel) =>
+            canAssign?.Invoke(kind, pawn, target, fuel) ?? true;
+
+        IOrderedEnumerable<FuelWorkerSnapshot> OrderedWorkers(int x, int z) =>
+            workers.Where(w => !usedWorkers.Contains(w.PawnId))
+                .OrderBy(w => Distance(w.CellX, w.CellZ, x, z)).ThenBy(static w => w.PawnId);
+
+        void Add(ConsumerFuelProjection consumer, FuelChainActionKind kind, FuelWorkerSnapshot worker,
+            int target, int x, int z, string label, string? billLoadId = null,
+            IReadOnlyList<RefineryIngredient>? ingredients = null, FuelRefillSource? refillSource = null)
+        {
+            usedWorkers.Add(worker.PawnId);
+            usedTargets.Add(target);
+            actions.Add(new(kind, worker.PawnId, worker.PawnName, target, x, z, label, consumer.FuelDefName,
+                consumer.Urgency < DispatchUrgency.High ? DispatchUrgency.High : consumer.Urgency,
+                $"{consumer.Label}: {consumer.Reason}")
+            {
+                ConsumerThingId = consumer.ThingId, BillLoadId = billLoadId, Ingredients = ingredients,
+                RefillSource = refillSource
+            });
+        }
+
+        void Block(ConsumerFuelProjection consumer, string kind, string label, string explanation, int? focus = null) =>
+            alerts.Add(new($"fuel:{consumer.ThingId}:{kind}", label, explanation,
+                consumer.IsCriticalThreat, focus ?? consumer.ThingId));
     }
 
     private static long Distance(int ax, int az, int bx, int bz) =>

@@ -21,7 +21,11 @@ public sealed class AutomationPolicy
         var categoryMode = CategoryModeOverride.Inherit;
         overrides?.TryGetValue(category, out categoryMode);
 
-        return categoryMode switch
+        return ResolveMode(globalMode, categoryMode);
+    }
+
+    internal static AutomationMode? ResolveMode(AutomationMode globalMode, CategoryModeOverride categoryMode) =>
+        categoryMode switch
         {
             CategoryModeOverride.Inherit => globalMode,
             CategoryModeOverride.Disabled => null,
@@ -30,7 +34,6 @@ public sealed class AutomationPolicy
             CategoryModeOverride.Auto => AutomationMode.Auto,
             _ => AutomationMode.Monitor
         };
-    }
 
     public bool IsEnabled(AutomationCategory category) => GetEffectiveMode(category).HasValue;
 

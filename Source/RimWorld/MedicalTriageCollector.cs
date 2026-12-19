@@ -23,6 +23,7 @@ internal static class MedicalTriageCollector
         var occupiedDoctors = new HashSet<int>();
         var coveredPatients = new HashSet<int>();
         var pendingDoctors = new HashSet<int>();
+        var doctorsWithFuelProposals = new HashSet<int>();
         var claimedPatients = new HashSet<int>();
         var bleedingPatients = new List<Pawn>();
         var patientsById = new Dictionary<int, Pawn>();
@@ -71,6 +72,12 @@ internal static class MedicalTriageCollector
                 occupiedDoctors.Add(order.PawnId);
             }
 
+            if (DispatchClaimCoordinator.CanYieldToMedicalTriage(claim))
+            {
+                doctorsWithFuelProposals.Add(order.PawnId);
+                continue;
+            }
+
             pendingDoctors.Add(order.PawnId);
             if (order.Target.Kind == DispatchTargetKind.Thing)
                 claimedPatients.Add(order.Target.ThingId);
@@ -98,7 +105,7 @@ internal static class MedicalTriageCollector
             if (doctor.CanEmergencyTend || doctor.CanOrdinaryTend || doctor.CanSelfTendEmergency ||
                 doctor.CanSelfTendOrdinary || doctor.CanRescue)
             {
-                doctors.Add(doctor);
+                doctors.Add(doctor with { HasPendingFuelClaim = doctorsWithFuelProposals.Contains(pawn.thingIDNumber) });
                 available.Add(work);
             }
         }
