@@ -84,12 +84,16 @@ internal static class SkillRoutingAdapter
 
     internal static bool ShouldDeferBill(Pawn pawn, Bill bill, Thing giver, WorkGiver_DoBill scanner)
     {
+        string billLoadId = bill.GetUniqueLoadID();
+        bool requireApprenticeOnly = false;
         if (bill is Bill_Medical { GiverPawn: { } patient } medicalBill &&
             giver.Map?.GetComponent<OptimalWorkMapComponent>() is { } mapComponent &&
-            mapComponent.PrisonerTraining.IsManagedBill(bill.GetUniqueLoadID(), patient.thingIDNumber) &&
-            !PrisonerMedicalTrainingDispatcher.CanStartManagedBill(medicalBill, patient, mapComponent))
+            mapComponent.PrisonerTraining.IsManagedBill(billLoadId, patient.thingIDNumber))
         {
-            return true;
+            if (!PrisonerMedicalTrainingDispatcher.CanStartManagedBill(medicalBill, patient, mapComponent))
+                return true;
+
+            requireApprenticeOnly = true;
         }
 
         if (GetAutoComponent(giver, pawn) is not { } component ||
@@ -98,11 +102,10 @@ internal static class SkillRoutingAdapter
             bill.billStack?.billGiver is not { } billGiver || !billGiver.CurrentlyUsableForBills() ||
             FindIngredients is not { } findIngredients)
         {
-            return false;
+            return requireApprenticeOnly;
         }
 
-        string billLoadId = bill.GetUniqueLoadID();
-        if (component.Claims.HasAcceptedBillClaim(pawn.thingIDNumber,
+        if (!requireApprenticeOnly && component.Claims.HasAcceptedBillClaim(pawn.thingIDNumber,
             new(DispatchTargetKind.Thing, giver.thingIDNumber, 0, 0), billLoadId, Find.TickManager.TicksGame))
         {
             return false;
@@ -149,11 +152,15 @@ internal static class SkillRoutingAdapter
             return findIngredients(bill, candidate, giver, ingredients, missing);
         }
 
+        int minSkill = requireApprenticeOnly
+            ? Math.Max(skillRange.min, PrisonerMedicalTrainingDispatcher.GetRecipeMinimumSkill(recipe, skill))
+            : skillRange.min;
         return ShouldDefer(pawn, giver, component, scanner, $"bill:{billLoadId}",
-            skill, ClassifyBill(bill, component.map), recipe.workSkillLearnFactor > 0f, skillRange.min, skillRange.max,
+            skill, ClassifyBill(bill, component.map), recipe.workSkillLearnFactor > 0f, minSkill, skillRange.max,
             recipe.IsSurgery ? StatDefOf.MedicalSurgerySuccessChance : null, CanStartBill,
             allowLowStakesRouting: bill is not Bill_Medical { GiverPawn: { IsPrisoner: true } prisoner } ||
-                component.PrisonerTraining.IsOptedIn(prisoner.thingIDNumber));
+                component.PrisonerTraining.IsOptedIn(prisoner.thingIDNumber),
+            requireApprenticeOnly: requireApprenticeOnly);
     }
 
     internal static bool ShouldDeferTend(Pawn pawn, Pawn patient, WorkGiver_Tend scanner, bool forced)
@@ -204,10 +211,10 @@ internal static class SkillRoutingAdapter
     private static bool ShouldDefer(Pawn pawn, Thing target, OptimalWorkMapComponent component,
         WorkGiver_Scanner scanner, string key, SkillDef skill, TaskStakes stakes, bool awardsXp,
         int minSkill, int maxSkill, StatDef? effectivenessStat, Func<Pawn, bool> canStart,
-        bool allowLowStakesRouting = true)
+        bool allowLowStakesRouting = true, bool requireApprenticeOnly = false)
     {
         if (!SkillRoutingPlanner.CanRouteTask(stakes, allowLowStakesRouting))
-            return false;
+            return requireApprenticeOnly;
 
         var guards = component.SkillGuards;
         var retryTicks = component.SkillRoutingRetryTicks;
@@ -221,7 +228,7 @@ internal static class SkillRoutingAdapter
             !target.IsForbidden(candidate) &&
             candidate.CanReserveAndReach(target, scanner.PathEndMode, scanner.MaxPathDanger(candidate));
 
-        if (guards.TryGetActiveGuard(key, tick) is { } active)
+        if (!requireApprenticeOnly && guards.TryGetActiveGuard(key, tick) is { } active)
         {
             if (active.PreferredPawnId == pawn.thingIDNumber)
                 return false;
@@ -235,13 +242,19 @@ internal static class SkillRoutingAdapter
             return defer;
         }
 
-        if (guards.TryConsumePendingFallback(key, pawn.thingIDNumber, tick) ||
-            (retryTicks.TryGetValue(key, out int retryTick) && tick < retryTick))
+        if (!requireApprenticeOnly && (guards.TryConsumePendingFallback(key, pawn.thingIDNumber, tick) ||
+            (retryTicks.TryGetValue(key, out int retryTick) && tick < retryTick)))
             return false;
 
         var mod = LoadedModManager.GetMod<OptimalWorkMod>();
         var task = new ManagedSkillTask(key, skill.defName, stakes, awardsXp, minSkill, maxSkill,
-            mod.ResolveBackupSkillTarget(workType.defName), mod.DesiredBackupCount, allowLowStakesRouting);
+            mod.ResolveBackupSkillTarget(workType.defName), mod.DesiredBackupCount, allowLowStakesRouting,
+            requireApprenticeOnly);
+        if (requireApprenticeOnly && (pawn.skills?.GetSkill(skill) is not { TotallyDisabled: false } pollingSkill ||
+            pollingSkill.Level < minSkill || pollingSkill.Level > maxSkill || pollingSkill.Level >= task.BackupSkillTarget))
+        {
+            return true;
+        }
         var colonists = target.Map.mapPawns.FreeColonistsSpawned;
         var workers = new List<SkillWorkerSnapshot>(colonists.Count);
         foreach (var candidate in colonists)
@@ -251,7 +264,8 @@ internal static class SkillRoutingAdapter
 
             bool assigned = IsAssigned(candidate);
             bool meetsSkillRange = record.Level >= minSkill && record.Level <= maxSkill;
-            bool available = assigned && meetsSkillRange && CanTakeTask(candidate);
+            bool available = assigned && meetsSkillRange &&
+                (!requireApprenticeOnly || record.Level < task.BackupSkillTarget) && CanTakeTask(candidate);
             double effectiveness = available && effectivenessStat is not null
                 ? candidate.GetStatValue(effectivenessStat) : record.Level;
             workers.Add(new(candidate.thingIDNumber, available ? candidate.LabelShort : string.Empty, record.Level,
@@ -270,14 +284,15 @@ internal static class SkillRoutingAdapter
         var decision = SkillRoutingPlanner.SelectVerifiedWorker(task, workers, tick,
             id => component.FindDispatchPawn(id) is { } preferred && canStart(preferred),
             MaxStartProbesPerEvaluation, out _);
-        if (decision is null)
+        if (!requireApprenticeOnly)
         {
-            retryTicks[key] = tick + OptimalWorkMapComponent.UrgentIntervalTicks;
-            return false;
+            if (decision is null)
+                retryTicks[key] = tick + OptimalWorkMapComponent.UrgentIntervalTicks;
+            else
+                guards.SetGuard(decision);
         }
 
-        guards.SetGuard(decision);
-        return decision.PreferredPawnId != pawn.thingIDNumber;
+        return SkillRoutingPlanner.ShouldDeferWorker(task, decision, pawn.thingIDNumber);
     }
 
     private static bool CanConsiderPawn(Pawn pawn) =>

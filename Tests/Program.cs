@@ -10,6 +10,10 @@ internal static class Program
         [
             (nameof(PrisonerMedicalTrainingTests.PracticeRequiresOptInAndQueuesOnlyOneOperation), PrisonerMedicalTrainingTests.PracticeRequiresOptInAndQueuesOnlyOneOperation),
             (nameof(PrisonerMedicalTrainingTests.PracticeRequiresOperationSpecificReserves), PrisonerMedicalTrainingTests.PracticeRequiresOperationSpecificReserves),
+            (nameof(PrisonerMedicalTrainingTests.PendingOperationsRecheckLiveStopConditions), PrisonerMedicalTrainingTests.PendingOperationsRecheckLiveStopConditions),
+            (nameof(PrisonerMedicalTrainingTests.SurgeryCoverageUsesTheOperatingWorkTypeAndItsTarget), PrisonerMedicalTrainingTests.SurgeryCoverageUsesTheOperatingWorkTypeAndItsTarget),
+            (nameof(PrisonerMedicalTrainingTests.ManagedPracticeWaitsForAQualifiedApprentice), PrisonerMedicalTrainingTests.ManagedPracticeWaitsForAQualifiedApprentice),
+            (nameof(PrisonerMedicalTrainingTests.OnePracticeOperationOccupiesTheMapUntilCompletion), PrisonerMedicalTrainingTests.OnePracticeOperationOccupiesTheMapUntilCompletion),
             (nameof(PrisonerMedicalTrainingTests.StopConditionsCancelOnlyUnstartedManagedBills), PrisonerMedicalTrainingTests.StopConditionsCancelOnlyUnstartedManagedBills),
             (nameof(PrisonerMedicalTrainingTests.PatientMustRecoverBeforePracticeResumes), PrisonerMedicalTrainingTests.PatientMustRecoverBeforePracticeResumes),
             (nameof(PrisonerMedicalTrainingTests.SavedOptInControlsApprenticeRoutingAndKeepsScarceOrganWithSpecialist), PrisonerMedicalTrainingTests.SavedOptInControlsApprenticeRoutingAndKeepsScarceOrganWithSpecialist),

@@ -5,8 +5,8 @@ namespace OptimalWork.Core;
 public sealed record PrisonerPracticeColonySnapshot(
     bool AutoPracticeEnabled,
     bool HasActiveEmergency,
-    bool HasApprenticeBelowTarget,
-    int AvailableMedicineCount,
+    bool NeedsInstallTraining,
+    bool NeedsRemovalTraining,
     int AvailableWoodCount,
     int MinMedicineReserve = 5,
     int MinWoodReserve = 20);
@@ -16,16 +16,21 @@ public sealed record PrisonerPracticeCandidate(
     string PawnName,
     bool IsOptedIn,
     bool IsEligibleColonyPrisoner,
-    bool HasActiveUnstartedManagedBill,
     bool HasInProgressManagedBill,
     bool HasPlayerBill,
-    IReadOnlyList<string> UnstartedManagedBillIds,
+    IReadOnlyList<PrisonerPracticeBill> UnstartedManagedBills,
+    int AvailableMedicineCount,
     double BleedRate,
     bool HasInfectionOrComplication,
     bool IsAnesthetizedOrRecovering,
     double HealthPercent,
-    bool HasInstalledPegLeg,
-    bool HasEligibleNaturalOrMissingLeg);
+    bool CanRemovePegLeg,
+    bool CanInstallPegLeg);
+
+public readonly record struct PrisonerPracticeBill(string Id, bool IsInstallOperation, bool HasValidTarget = true);
+
+public readonly record struct PrisonerPracticeSurgeon(
+    int SkillLevel, bool IsAssignedToSurgery, bool MeetsRecipeRequirements);
 
 public enum PrisonerPracticeActionKind
 {

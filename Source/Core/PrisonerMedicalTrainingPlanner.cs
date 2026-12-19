@@ -9,42 +9,81 @@ public static class PrisonerMedicalTrainingPlanner
         PrisonerPracticeColonySnapshot colony, IReadOnlyList<PrisonerPracticeCandidate> prisoners)
     {
         var decisions = new List<PrisonerPracticeDecision>();
+        bool operationPending = false;
         foreach (var prisoner in prisoners)
         {
-            string? stopReason = GetStopReason(colony, prisoner);
-            if (stopReason is not null)
+            operationPending |= prisoner.HasInProgressManagedBill;
+            List<string>? cancellations = null;
+            string? reason = null;
+            foreach (var bill in prisoner.UnstartedManagedBills)
             {
-                if (prisoner.UnstartedManagedBillIds.Count > 0)
+                string? stop = GetStopReason(colony, prisoner, bill.IsInstallOperation);
+                if (stop is null && !bill.HasValidTarget)
+                    stop = "The practice operation no longer has a safe target.";
+                if (stop is null)
                 {
-                    decisions.Add(new(prisoner.PawnId, PrisonerPracticeActionKind.CancelUnstartedManagedBills,
-                        prisoner.UnstartedManagedBillIds, stopReason));
+                    operationPending = true;
+                    continue;
                 }
-                continue;
+
+                (cancellations ??= new List<string>()).Add(bill.Id);
+                reason ??= stop;
             }
 
-            if (prisoner.HasPlayerBill || prisoner.HasInProgressManagedBill ||
-                prisoner.HasActiveUnstartedManagedBill || prisoner.UnstartedManagedBillIds.Count > 0 ||
-                colony.AvailableMedicineCount < colony.MinMedicineReserve)
-            {
-                continue;
-            }
+            if (cancellations is not null && reason is not null)
+                decisions.Add(new(prisoner.PawnId, PrisonerPracticeActionKind.CancelUnstartedManagedBills, cancellations, reason));
+        }
 
-            if (prisoner.HasInstalledPegLeg)
+        if (operationPending)
+            return decisions;
+
+        foreach (var prisoner in prisoners)
+        {
+            if (prisoner.UnstartedManagedBills.Count > 0)
+                continue;
+
+            if (prisoner.CanRemovePegLeg && CanStartManagedOperation(colony, prisoner, isInstallOperation: false))
             {
                 decisions.Add(new(prisoner.PawnId, PrisonerPracticeActionKind.QueueRemovePegLeg,
                     Array.Empty<string>(), "Remove the installed peg leg for medical practice."));
+                break;
             }
-            else if (prisoner.HasEligibleNaturalOrMissingLeg && colony.AvailableWoodCount >= colony.MinWoodReserve)
+            if (prisoner.CanInstallPegLeg && CanStartManagedOperation(colony, prisoner, isInstallOperation: true))
             {
                 decisions.Add(new(prisoner.PawnId, PrisonerPracticeActionKind.QueueInstallPegLeg,
                     Array.Empty<string>(), "Install a peg leg for medical practice."));
+                break;
             }
         }
 
         return decisions;
     }
 
-    private static string? GetStopReason(PrisonerPracticeColonySnapshot colony, PrisonerPracticeCandidate prisoner)
+    public static bool CanStartManagedOperation(PrisonerPracticeColonySnapshot colony,
+        PrisonerPracticeCandidate prisoner, bool isInstallOperation) =>
+        GetStopReason(colony, prisoner, isInstallOperation) is null;
+
+    public static bool NeedsPractice(IEnumerable<PrisonerPracticeSurgeon> surgeons,
+        int backupSkillTarget, int desiredBackupCount, int recipeMinSkill)
+    {
+        int trained = 0;
+        bool hasApprentice = false;
+        foreach (var surgeon in surgeons)
+        {
+            if (!surgeon.IsAssignedToSurgery)
+                continue;
+
+            if (surgeon.SkillLevel >= backupSkillTarget)
+                trained++;
+            else if (surgeon.SkillLevel >= recipeMinSkill && surgeon.MeetsRecipeRequirements)
+                hasApprentice = true;
+        }
+
+        return hasApprentice && trained < desiredBackupCount;
+    }
+
+    private static string? GetStopReason(PrisonerPracticeColonySnapshot colony, PrisonerPracticeCandidate prisoner,
+        bool isInstallOperation)
     {
         if (!prisoner.IsOptedIn || !prisoner.IsEligibleColonyPrisoner)
             return "The prisoner is no longer opted in or eligible.";
@@ -52,12 +91,19 @@ public static class PrisonerMedicalTrainingPlanner
             return "Automatic medical practice is disabled.";
         if (colony.HasActiveEmergency)
             return "The colony has an active emergency.";
-        if (!colony.HasApprenticeBelowTarget)
-            return "The colony does not need another trained doctor.";
+        if (!(isInstallOperation ? colony.NeedsInstallTraining : colony.NeedsRemovalTraining))
+            return "The colony has sufficient coverage or no eligible apprentice for this operation.";
+        if (prisoner.HasPlayerBill)
+            return "The prisoner has a player-ordered bill.";
         if (prisoner.BleedRate > MedicalTriagePlanner.MinBleedingRate || prisoner.HasInfectionOrComplication ||
             prisoner.IsAnesthetizedOrRecovering || prisoner.HealthPercent < 0.80)
         {
             return "The prisoner needs to recover before medical practice can continue.";
+        }
+        if (prisoner.AvailableMedicineCount < colony.MinMedicineReserve ||
+            (isInstallOperation && colony.AvailableWoodCount < colony.MinWoodReserve))
+        {
+            return "The colony lacks reserves for this operation.";
         }
 
         return null;

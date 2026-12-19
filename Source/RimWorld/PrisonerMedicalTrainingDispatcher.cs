@@ -16,42 +16,83 @@ internal static class PrisonerMedicalTrainingDispatcher
         if (trackedPawns.Count == 0)
             return;
 
-        var mod = LoadedModManager.GetMod<OptimalWorkMod>();
-        bool auto = mod?.AllowAutoPrisonerTrainingBills == true &&
-            component.GetEffectiveMode(AutomationCategory.SkillAndTraining) == AutomationMode.Auto;
-        bool emergency = auto && HasEmergency(map, component, tick);
-        bool needsTraining = auto && !emergency && mod is not null && NeedsTraining(map, mod);
-        int wood = needsTraining
-            ? CountUsable(map.listerThings.ThingsOfDef(ThingDefOf.WoodLog)) : 0;
-        var colony = new PrisonerPracticeColonySnapshot(auto, emergency, needsTraining, 0, wood);
-        var medicineByCare = new Dictionary<MedicalCareCategory, int>();
         var install = DefDatabase<RecipeDef>.GetNamedSilentFail("InstallPegLeg");
         var remove = RecipeDefOf.RemoveBodyPart;
+        var colony = ReadColony(map, component, tick, install, remove);
+        var medicineByCare = new Dictionary<MedicalCareCategory, int>();
         var protectedBills = GetProtectedBills(map);
+        var candidates = new List<PrisonerPracticeCandidate>(trackedPawns.Count);
+        var targets = new Dictionary<int, (Pawn Pawn, BodyPartRecord? InstallPart, BodyPartRecord? RemovePart,
+            HashSet<Bill> ProtectedBills)>();
 
-        void EvaluatePawn(Pawn pawn)
+        void CollectPawn(Pawn pawn)
         {
             if (!trackedPawns.Remove(pawn.thingIDNumber))
                 return;
 
-            EvaluatePrisoner(pawn, map, store, colony, install, remove, medicineByCare,
-                pawn.MapHeld == map ? protectedBills : GetProtectedBills(pawn.MapHeld));
+            var pawnProtectedBills = pawn.MapHeld is { } heldMap && heldMap != map
+                ? GetProtectedBills(heldMap) : protectedBills;
+            if (pawnProtectedBills != protectedBills)
+                pawnProtectedBills.UnionWith(protectedBills);
+            var candidate = ReadCandidate(pawn, map, store, colony, install, remove, medicineByCare,
+                protectedBills, pawnProtectedBills, out var installPart, out var removePart);
+            candidates.Add(candidate);
+            targets.Add(candidate.PawnId, (pawn, installPart, removePart, pawnProtectedBills));
         }
 
         foreach (var pawn in map.mapPawns.AllPawns)
-            EvaluatePawn(pawn);
+            CollectPawn(pawn);
 
         if (trackedPawns.Count > 0)
         {
             foreach (var pawn in PawnsFinder.AllMapsWorldAndTemporary_AliveOrDead)
-                EvaluatePawn(pawn);
+                CollectPawn(pawn);
 
             foreach (var thing in map.listerThings.ThingsInGroup(ThingRequestGroup.Corpse))
             {
                 if (thing is Corpse corpse)
-                    EvaluatePawn(corpse.InnerPawn);
+                    CollectPawn(corpse.InnerPawn);
             }
         }
+
+        foreach (var decision in PrisonerMedicalTrainingPlanner.Evaluate(colony, candidates))
+        {
+            var (pawn, installPart, removePart, pawnProtectedBills) = targets[decision.PrisonerPawnId];
+            switch (decision.Action)
+            {
+                case PrisonerPracticeActionKind.CancelUnstartedManagedBills:
+                    CancelUnstartedManagedBills(pawn, store, decision.BillIdsToCancel, pawnProtectedBills);
+                    break;
+                case PrisonerPracticeActionKind.QueueInstallPegLeg when install is not null && installPart is not null:
+                    QueueBill(pawn, store, install, installPart);
+                    break;
+                case PrisonerPracticeActionKind.QueueRemovePegLeg when remove is not null && removePart is not null:
+                    QueueBill(pawn, store, remove, removePart);
+                    break;
+            }
+        }
+    }
+
+    private static PrisonerPracticeColonySnapshot ReadColony(Map map, OptimalWorkMapComponent component, int tick,
+        RecipeDef? install, RecipeDef? remove)
+    {
+        var mod = LoadedModManager.GetMod<OptimalWorkMod>();
+        bool auto = OptimalWorkBootstrap.SkillRoutingReady && OptimalWorkBootstrap.PrisonerTrainingGizmoReady &&
+            mod?.AllowAutoPrisonerTrainingBills == true &&
+            component.GetEffectiveMode(AutomationCategory.SkillAndTraining) == AutomationMode.Auto;
+        bool emergency = auto && HasEmergency(map, component, tick);
+        if (!auto || emergency || mod is null ||
+            DefDatabase<WorkGiverDef>.GetNamedSilentFail("DoBillsMedicalHumanOperation")?.Worker is not WorkGiver_DoBill scanner ||
+            scanner.def.workType is not { } workType)
+        {
+            return new(auto, emergency, false, false, 0);
+        }
+
+        int target = mod.ResolveBackupSkillTarget(workType.defName);
+        bool needsInstall = NeedsTraining(map, scanner, workType, install, target, mod.DesiredBackupCount);
+        bool needsRemoval = NeedsTraining(map, scanner, workType, remove, target, mod.DesiredBackupCount);
+        int wood = needsInstall ? CountUsable(map.listerThings.ThingsOfDef(ThingDefOf.WoodLog)) : 0;
+        return new(auto, emergency, needsInstall, needsRemoval, wood);
     }
 
     internal static void CancelUnstartedManagedBills(Pawn prisoner, OptimalWorkMapComponent component)
@@ -64,25 +105,29 @@ internal static class PrisonerMedicalTrainingDispatcher
     internal static bool CanStartManagedBill(Bill_Medical bill, Pawn prisoner, OptimalWorkMapComponent component)
     {
         var store = component.PrisonerTraining;
-        if (!store.IsOptedIn(prisoner.thingIDNumber) ||
-            LoadedModManager.GetMod<OptimalWorkMod>()?.AllowAutoPrisonerTrainingBills != true ||
-            component.GetEffectiveMode(AutomationCategory.SkillAndTraining) != AutomationMode.Auto ||
-            prisoner.Map is not { } map || !IsEligible(prisoner, map, GetCare(prisoner)) ||
-            prisoner.BillStack.Bills.Exists(other => !store.IsManagedBill(other.GetUniqueLoadID(), prisoner.thingIDNumber)))
+        int pawnId = prisoner.thingIDNumber;
+        var care = GetCare(prisoner);
+        if (prisoner.Map is not { } map || !store.IsOptedIn(pawnId) || !IsEligible(prisoner, map, care) ||
+            !IsPracticeBillTargetValid(bill, prisoner))
         {
             return false;
         }
 
-        var health = prisoner.health;
-        var hediffs = health.hediffSet;
-        return !IsRecovering(prisoner) && health.summaryHealth.SummaryHealthPercent >= 0.80 &&
-            hediffs.BleedRateTotal <= MedicalTriagePlanner.MinBleedingRate &&
-            !hediffs.hediffs.Any(IsComplication) && IsPracticeBillTargetValid(bill, prisoner);
+        bool playerBill = prisoner.BillStack.Bills.Exists(other => !store.IsManagedBill(other.GetUniqueLoadID(), pawnId));
+        bool isInstall = bill.recipe != RecipeDefOf.RemoveBodyPart;
+        var colony = ReadColony(map, component, Find.TickManager.TicksGame,
+            isInstall ? bill.recipe : null, isInstall ? null : bill.recipe);
+        int medicine = (isInstall ? colony.NeedsInstallTraining : colony.NeedsRemovalTraining)
+            ? CountUsable(map.listerThings.ThingsInGroup(ThingRequestGroup.Medicine), care) : 0;
+        var candidate = SnapshotPrisoner(prisoner, optedIn: true, eligible: true, inProgress: false,
+            playerBill, [], medicine, canRemove: false, canInstall: false);
+        return PrisonerMedicalTrainingPlanner.CanStartManagedOperation(colony, candidate, isInstall);
     }
 
-    private static void EvaluatePrisoner(Pawn prisoner, Map map, PrisonerTrainingStore store,
+    private static PrisonerPracticeCandidate ReadCandidate(Pawn prisoner, Map map, PrisonerTrainingStore store,
         PrisonerPracticeColonySnapshot colony, RecipeDef? install, RecipeDef? remove,
-        Dictionary<MedicalCareCategory, int> medicineByCare, HashSet<Bill> protectedBills)
+        Dictionary<MedicalCareCategory, int> medicineByCare, HashSet<Bill> mapProtectedBills,
+        HashSet<Bill> pawnProtectedBills, out BodyPartRecord? installPart, out BodyPartRecord? removePart)
     {
         int pawnId = prisoner.thingIDNumber;
         if (prisoner.Dead || !prisoner.IsPrisonerOfColony)
@@ -94,80 +139,65 @@ internal static class PrisonerMedicalTrainingDispatcher
         foreach (string id in store.GetManagedBillsForPrisoner(pawnId))
         {
             if (bills?.Exists(bill => bill.GetUniqueLoadID() == id) != true &&
-                !protectedBills.Any(bill => bill.GetUniqueLoadID() == id))
+                !pawnProtectedBills.Any(bill => bill.GetUniqueLoadID() == id))
             {
                 store.UntrackManagedBill(id);
             }
         }
 
-        var unstarted = new List<string>();
-        List<string>? invalidTargets = null;
+        var unstarted = new List<PrisonerPracticeBill>();
         bool playerBill = false;
-        bool inProgress = protectedBills.Any(bill => store.IsManagedBill(bill.GetUniqueLoadID(), pawnId));
+        bool inProgress = mapProtectedBills.Any(bill => store.IsManagedBill(bill.GetUniqueLoadID(), pawnId));
         if (bills is not null)
         {
             foreach (var bill in bills)
             {
                 string id = bill.GetUniqueLoadID();
-                if (!store.IsManagedBill(id, pawnId))
+                if (bill is not Bill_Medical medical || medical.GiverPawn != prisoner || !store.IsManagedBill(id, pawnId))
                     playerBill = true;
-                else if (!protectedBills.Contains(bill))
+                else if (!pawnProtectedBills.Contains(bill))
                 {
-                    unstarted.Add(id);
-                    if (eligible && bill is Bill_Medical medical && !IsPracticeBillTargetValid(medical, prisoner))
-                        (invalidTargets ??= new List<string>()).Add(id);
+                    unstarted.Add(new(id, bill.recipe != remove, eligible && IsPracticeBillTargetValid(medical, prisoner)));
                 }
             }
         }
 
         bool optedIn = store.IsOptedIn(pawnId);
-        bool canConsiderOperation = eligible && optedIn && colony.HasApprenticeBelowTarget &&
-            !playerBill && !inProgress && unstarted.Count == 0;
+        installPart = null;
+        removePart = null;
+        if (eligible && optedIn && !playerBill && !inProgress && unstarted.Count == 0 &&
+            install?.addsHediff is { } pegLeg)
+        {
+            if (prisoner.health.hediffSet.HasHediff(pegLeg))
+            {
+                if (colony.NeedsRemovalTraining && remove is { Worker: Recipe_RemoveBodyPart })
+                    removePart = FindPracticePart(prisoner, remove, pegLeg, removing: true);
+            }
+            else if (colony.NeedsInstallTraining && install is { Worker: Recipe_InstallArtificialBodyPart })
+                installPart = FindPracticePart(prisoner, install, pegLeg, removing: false);
+        }
+
+        int medicine = 0;
+        if (eligible && (unstarted.Count > 0 || installPart is not null || removePart is not null) &&
+            !medicineByCare.TryGetValue(care, out medicine))
+        {
+            medicine = CountUsable(map.listerThings.ThingsInGroup(ThingRequestGroup.Medicine), care);
+            medicineByCare.Add(care, medicine);
+        }
+
+        return SnapshotPrisoner(prisoner, optedIn, eligible, inProgress, playerBill, unstarted,
+            medicine, removePart is not null, installPart is not null);
+    }
+
+    private static PrisonerPracticeCandidate SnapshotPrisoner(Pawn prisoner, bool optedIn, bool eligible,
+        bool inProgress, bool playerBill, IReadOnlyList<PrisonerPracticeBill> unstarted, int medicine,
+        bool canRemove, bool canInstall)
+    {
         var health = prisoner.health;
         var hediffs = health.hediffSet;
-        var pegLeg = install?.addsHediff;
-        bool hasPegLeg = false;
-        BodyPartRecord? installPart = null;
-        BodyPartRecord? removePart = null;
-        int medicine = 0;
-        if (canConsiderOperation && pegLeg is not null && install is not null)
-        {
-            hasPegLeg = hediffs.HasHediff(pegLeg);
-            if (hasPegLeg && remove?.Worker is Recipe_RemoveBodyPart)
-                removePart = FindPracticePart(prisoner, remove, pegLeg, removing: true);
-            else if (!hasPegLeg && install.Worker is Recipe_InstallArtificialBodyPart)
-                installPart = FindPracticePart(prisoner, install, pegLeg, removing: false);
-
-            if ((installPart is not null || removePart is not null) && !medicineByCare.TryGetValue(care, out medicine))
-            {
-                medicine = CountUsable(map.listerThings.ThingsInGroup(ThingRequestGroup.Medicine), care);
-                medicineByCare.Add(care, medicine);
-            }
-        }
-
-        var candidate = new PrisonerPracticeCandidate(pawnId, prisoner.LabelShort, optedIn, eligible,
-            unstarted.Count > 0, inProgress, playerBill, unstarted, hediffs.BleedRateTotal,
-            hediffs.hediffs.Any(IsComplication), IsRecovering(prisoner),
-            health.summaryHealth.SummaryHealthPercent, hasPegLeg, installPart is not null);
-
-        foreach (var decision in PrisonerMedicalTrainingPlanner.Evaluate(colony with { AvailableMedicineCount = medicine }, [candidate]))
-        {
-            switch (decision.Action)
-            {
-                case PrisonerPracticeActionKind.CancelUnstartedManagedBills:
-                    CancelUnstartedManagedBills(prisoner, store, decision.BillIdsToCancel, protectedBills);
-                    break;
-                case PrisonerPracticeActionKind.QueueInstallPegLeg when install is not null && installPart is not null:
-                    QueueBill(prisoner, store, install, installPart);
-                    break;
-                case PrisonerPracticeActionKind.QueueRemovePegLeg when remove is not null && removePart is not null:
-                    QueueBill(prisoner, store, remove, removePart);
-                    break;
-            }
-        }
-
-        if (invalidTargets is not null)
-            CancelUnstartedManagedBills(prisoner, store, invalidTargets, protectedBills);
+        return new(prisoner.thingIDNumber, prisoner.LabelShort, optedIn, eligible, inProgress, playerBill,
+            unstarted, medicine, hediffs.BleedRateTotal, hediffs.hediffs.Any(IsComplication), IsRecovering(prisoner),
+            health.summaryHealth.SummaryHealthPercent, canRemove, canInstall);
     }
 
     private static MedicalCareCategory GetCare(Pawn prisoner) =>
@@ -266,26 +296,42 @@ internal static class PrisonerMedicalTrainingDispatcher
         component.ActiveCrisisAlerts.Any(alert => alert.IsCritical) ||
         GenHostility.AnyHostileActiveThreatToPlayer(map, false, false);
 
-    private static bool NeedsTraining(Map map, OptimalWorkMod mod)
+    private static bool NeedsTraining(Map map, WorkGiver_DoBill scanner, WorkTypeDef workType,
+        RecipeDef? recipe, int target, int desiredBackupCount)
     {
-        var doctor = WorkTypeDefOf.Doctor;
-        int target = mod.ResolveBackupSkillTarget(doctor.defName);
-        int trained = 0;
-        bool hasApprentice = false;
-        foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
-        {
-            if (pawn.workSettings?.WorkIsActive(doctor) != true || pawn.WorkTypeIsDisabled(doctor) ||
-                pawn.skills?.GetSkill(SkillDefOf.Medicine) is not { TotallyDisabled: false } medicine)
-            {
-                continue;
-            }
+        if (recipe is null || recipe.workSkill != SkillDefOf.Medicine || recipe.workSkillLearnFactor <= 0f)
+            return false;
 
-            if (medicine.Level < target)
-                hasApprentice = true;
-            else
-                trained++;
+        IEnumerable<PrisonerPracticeSurgeon> GetSurgeons()
+        {
+            foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+            {
+                if (WorkDispatchHook.IsAssignedToScanner(pawn, scanner, workType) &&
+                    pawn.skills?.GetSkill(SkillDefOf.Medicine) is { TotallyDisabled: false } medicine)
+                {
+                    yield return new(medicine.Level, true, medicine.Level >= target ||
+                        recipe.FirstSkillRequirementPawnDoesntSatisfy(pawn) is null);
+                }
+            }
         }
-        return hasApprentice && trained < mod.DesiredBackupCount;
+
+        return PrisonerMedicalTrainingPlanner.NeedsPractice(GetSurgeons(), target, desiredBackupCount,
+            GetRecipeMinimumSkill(recipe, SkillDefOf.Medicine));
+    }
+
+    internal static int GetRecipeMinimumSkill(RecipeDef recipe, SkillDef skill)
+    {
+        int minimum = 0;
+        if (recipe.skillRequirements is { } requirements)
+        {
+            foreach (var requirement in requirements)
+            {
+                if (requirement.skill == skill && requirement.minLevel > minimum)
+                    minimum = requirement.minLevel;
+            }
+        }
+
+        return minimum;
     }
 
     private static HashSet<Bill> GetProtectedBills(Map? map)

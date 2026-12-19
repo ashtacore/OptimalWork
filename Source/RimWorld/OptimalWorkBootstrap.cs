@@ -17,6 +17,8 @@ public static class OptimalWorkBootstrap
     private const string SkillRoutingHarmonyId = HarmonyId + ".skillrouting";
 
     public static bool HarmonyReady { get; }
+    public static bool SkillRoutingReady { get; private set; }
+    public static bool PrisonerTrainingGizmoReady { get; private set; }
     public static string StatusMessage { get; }
 
     static OptimalWorkBootstrap()
@@ -59,18 +61,22 @@ public static class OptimalWorkBootstrap
         try
         {
             ApplyPrisonerTrainingGizmoPatch();
+            PrisonerTrainingGizmoReady = true;
         }
         catch (Exception exception)
         {
+            PrisonerTrainingGizmoReady = false;
             Log.Warning($"[OptimalWork] Medical training gizmos could not be initialized: {exception}");
         }
 
         try
         {
             ApplySkillRoutingPatches();
+            SkillRoutingReady = true;
         }
         catch (Exception exception)
         {
+            SkillRoutingReady = false;
             Log.Warning($"[OptimalWork] Skill routing could not be initialized: {exception}");
         }
     }
