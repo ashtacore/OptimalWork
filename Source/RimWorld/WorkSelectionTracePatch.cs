@@ -21,9 +21,17 @@ internal static class WorkSelectionTracePatch
 
         var workGiver = job.workGiverDef;
         LocalTargetInfo target = job.targetA;
-        string? targetLabel = target.Thing?.LabelShort;
-        if (targetLabel is null && target.IsValid)
+        string? targetLabel = null;
+        if (target.Thing is Thing thing)
+        {
+            targetLabel = thing.def?.defName is string defName
+                ? $"{defName}#{thing.thingIDNumber}"
+                : thing.ThingID;
+        }
+        else if (target.IsValid)
+        {
             targetLabel = target.Cell.ToString();
+        }
 
         component.TraceBuffer.Record(new WorkTraceEntry(
             Find.TickManager.TicksGame,
