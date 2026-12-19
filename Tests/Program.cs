@@ -14,7 +14,14 @@ internal static class Program
             (nameof(AutomationPolicyTests.ExplicitModesOverrideGlobalMode), AutomationPolicyTests.ExplicitModesOverrideGlobalMode),
             (nameof(WorkTraceBufferTests.WraparoundKeepsNewestEntriesFirst), WorkTraceBufferTests.WraparoundKeepsNewestEntriesFirst),
             (nameof(WorkTraceBufferTests.NonPositiveCapacityRetainsOneEntry), WorkTraceBufferTests.NonPositiveCapacityRetainsOneEntry),
-            (nameof(WorkTraceBufferTests.ClearResetsOnlyThisBuffer), WorkTraceBufferTests.ClearResetsOnlyThisBuffer)
+            (nameof(WorkTraceBufferTests.ClearResetsOnlyThisBuffer), WorkTraceBufferTests.ClearResetsOnlyThisBuffer),
+            (nameof(WorkSkillSummaryTests.WorkWithoutSkillsHasNoIndicator), WorkSkillSummaryTests.WorkWithoutSkillsHasNoIndicator),
+            (nameof(WorkSkillSummaryTests.SingleSkillShowsItsLevelAndPassion), WorkSkillSummaryTests.SingleSkillShowsItsLevelAndPassion),
+            (nameof(WorkSkillSummaryTests.MultipleSkillsRoundUpAtMidpointAndUseStrongestPassion), WorkSkillSummaryTests.MultipleSkillsRoundUpAtMidpointAndUseStrongestPassion),
+            (nameof(PriorityLockStoreTests.CellLockProtectsOnlyItsPawnAndWorkType), PriorityLockStoreTests.CellLockProtectsOnlyItsPawnAndWorkType),
+            (nameof(PriorityLockStoreTests.PawnLockProtectsAllCellsAndPreservesIndividualLocks), PriorityLockStoreTests.PawnLockProtectsAllCellsAndPreservesIndividualLocks),
+            (nameof(PriorityLockStoreTests.TogglesReturnNewExplicitLockState), PriorityLockStoreTests.TogglesReturnNewExplicitLockState),
+            (nameof(PriorityLockStoreTests.ImportRestoresLocksAndSkipsMalformedCells), PriorityLockStoreTests.ImportRestoresLocksAndSkipsMalformedCells)
         ];
 
         int failures = 0;
