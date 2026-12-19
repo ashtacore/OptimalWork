@@ -3,7 +3,10 @@ using System.Diagnostics;
 
 namespace OptimalWork.Core;
 
-public readonly record struct TickCycleStatistics(int SampleCount, double AverageMicroseconds, double MaxMicroseconds);
+public readonly record struct TickCycleStatistics(int SampleCount, double AverageMicroseconds, double MaxMicroseconds)
+{
+    public long MaxAllocatedBytes { get; init; }
+}
 
 public sealed class TickBudgetProfiler
 {
@@ -19,8 +22,8 @@ public sealed class TickBudgetProfiler
     public double AmortizedMicrosecondsPerTick =>
         Urgent.AverageMicroseconds / UrgentIntervalTicks + Forecast.AverageMicroseconds / ForecastIntervalTicks;
 
-    public void RecordUrgent(double microseconds) => urgent.Add(microseconds);
-    public void RecordForecast(double microseconds) => forecast.Add(microseconds);
+    public void RecordUrgent(double microseconds, long allocatedBytes = 0) => urgent.Add(microseconds, allocatedBytes);
+    public void RecordForecast(double microseconds, long allocatedBytes = 0) => forecast.Add(microseconds, allocatedBytes);
 
     public static double ToMicroseconds(long elapsedTimestampTicks) =>
         elapsedTimestampTicks * (1_000_000.0 / Stopwatch.Frequency);
@@ -33,13 +36,13 @@ public sealed class TickBudgetProfiler
 
     private sealed class SampleWindow
     {
-        private readonly double[] samples = new double[WindowSize];
+        private readonly (double Microseconds, long AllocatedBytes)[] samples = new (double, long)[WindowSize];
         private int next;
         private int count;
 
-        public void Add(double microseconds)
+        public void Add(double microseconds, long allocatedBytes)
         {
-            samples[next] = microseconds;
+            samples[next] = (microseconds, allocatedBytes);
             next = (next + 1) % samples.Length;
             if (count < samples.Length)
                 count++;
@@ -49,13 +52,16 @@ public sealed class TickBudgetProfiler
         {
             double sum = 0;
             double max = 0;
+            long maxAllocatedBytes = 0;
             for (int i = 0; i < count; i++)
             {
-                sum += samples[i];
-                max = Math.Max(max, samples[i]);
+                var sample = samples[i];
+                sum += sample.Microseconds;
+                max = Math.Max(max, sample.Microseconds);
+                maxAllocatedBytes = Math.Max(maxAllocatedBytes, sample.AllocatedBytes);
             }
 
-            return new(count, count == 0 ? 0 : sum / count, max);
+            return new(count, count == 0 ? 0 : sum / count, max) { MaxAllocatedBytes = maxAllocatedBytes };
         }
 
         public void Reset()

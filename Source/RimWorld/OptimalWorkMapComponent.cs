@@ -117,8 +117,10 @@ public sealed class OptimalWorkMapComponent : MapComponent
         }
         if (fuelMode is null)
             ActiveFuelAlerts.Clear();
+        bool debugLogging = (urgentDue || forecastDue) && LoadedModManager.GetMod<OptimalWorkMod>()?.DebugLogging == true;
         if (urgentDue)
         {
+            long allocatedBefore = debugLogging ? System.GC.GetAllocatedBytesForCurrentThread() : 0;
             long start = Stopwatch.GetTimestamp();
             LastUrgentEvaluationTick = tick;
             SkillGuards.PruneExpired(tick);
@@ -147,11 +149,14 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 EvaluateFuel(tick, fuelMode);
             if (urgentCrisisDue && foodMode is AutomationMode urgentFood)
                 RecoveryCrisisDispatcher.EvaluateAndQueue(map, this, urgentFood, tick);
-            TickProfiler.RecordUrgent(TickBudgetProfiler.ToMicroseconds(Stopwatch.GetTimestamp() - start));
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            long allocatedBytes = debugLogging ? System.GC.GetAllocatedBytesForCurrentThread() - allocatedBefore : 0;
+            TickProfiler.RecordUrgent(TickBudgetProfiler.ToMicroseconds(elapsed), allocatedBytes);
         }
 
         if (forecastDue)
         {
+            long allocatedBefore = debugLogging ? System.GC.GetAllocatedBytesForCurrentThread() : 0;
             long start = Stopwatch.GetTimestamp();
             LastForecastEvaluationTick = tick;
             EvaluateBaselinePriorities(tick);
@@ -162,12 +167,14 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 FoodSupplyChainDispatcher.EvaluateAndQueue(map, this, food, tick);
             }
             PrisonerMedicalTrainingDispatcher.EvaluateAndApply(map, this, tick);
-            TickProfiler.RecordForecast(TickBudgetProfiler.ToMicroseconds(Stopwatch.GetTimestamp() - start));
-            if (LoadedModManager.GetMod<OptimalWorkMod>()?.DebugLogging == true)
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            long allocatedBytes = debugLogging ? System.GC.GetAllocatedBytesForCurrentThread() - allocatedBefore : 0;
+            TickProfiler.RecordForecast(TickBudgetProfiler.ToMicroseconds(elapsed), allocatedBytes);
+            if (debugLogging)
             {
                 var urgent = TickProfiler.Urgent;
                 var forecast = TickProfiler.Forecast;
-                Log.Message($"[OptimalWork] Profiler ({map.Index}): urgent={urgent.AverageMicroseconds:0.0}us (max {urgent.MaxMicroseconds:0.0}us, n={urgent.SampleCount}), forecast={forecast.AverageMicroseconds:0.0}us (max {forecast.MaxMicroseconds:0.0}us, n={forecast.SampleCount}), amortized={TickProfiler.AmortizedMicrosecondsPerTick:0.00}us/tick");
+                Log.Message($"[OptimalWork] Profiler ({map.Index}): urgent={urgent.AverageMicroseconds:0.0}us (max {urgent.MaxMicroseconds:0.0}us, n={urgent.SampleCount}), forecast={forecast.AverageMicroseconds:0.0}us (max {forecast.MaxMicroseconds:0.0}us, n={forecast.SampleCount}), urgentAlloc={urgent.MaxAllocatedBytes}B, forecastAlloc={forecast.MaxAllocatedBytes}B, amortized={TickProfiler.AmortizedMicrosecondsPerTick:0.00}us/tick");
             }
         }
         else if (LastFuelPowerForecast is null)

@@ -109,6 +109,36 @@ internal static class GuardrailAndProfilingTests
             [(FoodActionKind.CookMeal, 1), (FoodActionKind.ButcherCorpse, 2), (FoodActionKind.HuntMarkedPrey, 3)]),
             "The distant dedicated cook should preserve distinct coverage for butchering and marked hunting.");
 
+        var huntingColony = HungryColony with { RawCookableNutrition = 2, UnbutcheredCorpseNutrition = 0 };
+        FoodTargetSnapshot stove = new(101, "Stove", 0, 0, FoodActionKind.CookMeal, 0, false, false);
+        FoodTargetSnapshot firstPrey = new(103, "First prey", 2, 0, FoodActionKind.HuntMarkedPrey, 8, true, false);
+        FoodTargetSnapshot secondPrey = firstPrey with { ThingId = 104, Label = "Second prey" };
+        FoodWorkerSnapshot[] huntWorkers =
+        [
+            new(1, "A", 95, 0, true, false, false, false),
+            new(2, "B", 1, 0, true, false, true, false),
+            new(3, "C", 3, 0, false, false, true, false)
+        ];
+        Require(FoodSupplyChainPlanner.Plan(huntingColony, [stove, firstPrey], huntWorkers, false, false)
+                .Actions.Select(a => (a.ActionKind, a.WorkerPawnId)).SequenceEqual(
+                    [(FoodActionKind.CookMeal, 2), (FoodActionKind.HuntMarkedPrey, 3)]),
+            "The local cook should take the stove when one hunter can cover all marked prey.");
+
+        var twoPreyPlan = FoodSupplyChainPlanner.Plan(huntingColony, [stove, firstPrey, secondPrey], huntWorkers, false, false);
+        var hunts = twoPreyPlan.Actions.Where(a => a.ActionKind == FoodActionKind.HuntMarkedPrey).ToArray();
+        Require(twoPreyPlan.Actions.Single(a => a.ActionKind == FoodActionKind.CookMeal).WorkerPawnId == 1 &&
+            hunts.Select(a => a.WorkerPawnId).Order().SequenceEqual([2, 3]) &&
+            hunts.Select(a => a.TargetThingId).Order().SequenceEqual([firstPrey.ThingId, secondPrey.ThingId]) &&
+            twoPreyPlan.NutritionShortfall - firstPrey.EstimatedNutrition - secondPrey.EstimatedNutrition == 0,
+            "The dedicated cook should free both hunters to cover the remaining 16 nutrition with distinct prey.");
+
+        var restrictedHuntPlan = FoodSupplyChainPlanner.Plan(huntingColony, [stove, firstPrey, secondPrey], huntWorkers,
+            false, false, 24, (kind, pawnId, thingId) =>
+                kind != FoodActionKind.HuntMarkedPrey || pawnId != 3 || thingId != secondPrey.ThingId);
+        Require(restrictedHuntPlan.Actions.Select(a => (a.WorkerPawnId, a.TargetThingId)).SequenceEqual(
+            [(1, stove.ThingId), (3, firstPrey.ThingId), (2, secondPrey.ThingId)]),
+            "The first hunt should preserve the only worker who can reach the second prey.");
+
         SkillWorkerSnapshot distant = new(1, "Distant", 12, PassionTier.Major, 1, true, true, 95 * 95);
         SkillWorkerSnapshot local = new(2, "Local", 10, PassionTier.Minor, 0.8, true, true, 25);
         ManagedSkillTask task = new("wall", "Construction", TaskStakes.LowStakes, true, 0, 20, 8, 2);
@@ -131,14 +161,14 @@ internal static class GuardrailAndProfilingTests
     internal static void ProfilerEvictsOldSamplesAndResetsBothCycles()
     {
         var profiler = new TickBudgetProfiler();
-        profiler.RecordUrgent(9600);
+        profiler.RecordUrgent(9600, 100_000);
         profiler.RecordForecast(6000);
-        profiler.RecordForecast(12000);
+        profiler.RecordForecast(12000, 800);
         for (int i = 1; i <= TickBudgetProfiler.WindowSize; i++)
-            profiler.RecordUrgent(i * 120);
+            profiler.RecordUrgent(i * 120, i * 100);
 
-        Require(profiler.Urgent == new TickCycleStatistics(16, 1020, 1920) &&
-            profiler.Forecast == new TickCycleStatistics(2, 9000, 12000) &&
+        Require(profiler.Urgent == new TickCycleStatistics(16, 1020, 1920) { MaxAllocatedBytes = 1600 } &&
+            profiler.Forecast == new TickCycleStatistics(2, 9000, 12000) { MaxAllocatedBytes = 800 } &&
             profiler.AmortizedMicrosecondsPerTick == 23.5,
             "The urgent window should evict the old maximum and amortize both averages by their cadences.");
         profiler.Reset();
@@ -158,31 +188,35 @@ internal static class GuardrailAndProfilingTests
         string[] workTypes = ["Doctor", "Cooking", "Growing", "Construction", "Hauling"];
         var locks = new PriorityLockStore();
         var lastChange = new Dictionary<(int, string), int>();
-        var profiler = new TickBudgetProfiler();
+        long urgentElapsed = 0;
+        long forecastElapsed = 0;
         long maxUrgentBytes = 0;
         long maxForecastBytes = 0;
 
-        // Warm both cycles before measuring repeated snapshots.
-        var expectedUrgent = RunUrgent();
+        // Warm both urgent paths and the forecast block before measuring repeated snapshots.
+        var expectedUrgent = RunUrgent(forecastDue: false);
+        RunUrgent(forecastDue: true);
         var expectedForecast = RunForecast();
-        profiler.Reset();
+        urgentElapsed = 0;
+        forecastElapsed = 0;
         maxUrgentBytes = 0;
         maxForecastBytes = 0;
         Require(expectedUrgent.Medical.Count == 10 && expectedUrgent.Medical.All(a => a.EstimatedSlackTicks > 0) &&
             expectedUrgent.Medical.Select(a => a.PatientId).Distinct().Count() == 10 &&
             expectedUrgent.Medical.Select(a => a.DoctorId).Distinct().Count() == 10,
             "Each urgent patient should receive a distinct doctor with time to tend.");
-        Require(expectedUrgent.Forecast.Consumers.Count == 20 && expectedUrgent.Forecast.CriticalShortfallByFuel.Count == 2 &&
-            expectedUrgent.Fuel.Actions.Select(a => a.ActionKind).Distinct().Count() == 3 &&
-            expectedUrgent.Fuel.Actions.Select(a => a.WorkerPawnId).Distinct().Count() == expectedUrgent.Fuel.Actions.Count &&
-            expectedUrgent.Fuel.Actions.Select(a => a.TargetThingId).Distinct().Count() == expectedUrgent.Fuel.Actions.Count,
+        var expectedCrisis = expectedForecast.Crisis;
+        Require(expectedCrisis.Forecast.Consumers.Count == 20 && expectedCrisis.Forecast.CriticalShortfallByFuel.Count == 2 &&
+            expectedCrisis.Fuel.Actions.Select(a => a.ActionKind).Distinct().Count() == 3 &&
+            expectedCrisis.Fuel.Actions.Select(a => a.WorkerPawnId).Distinct().Count() == expectedCrisis.Fuel.Actions.Count &&
+            expectedCrisis.Fuel.Actions.Select(a => a.TargetThingId).Distinct().Count() == expectedCrisis.Fuel.Actions.Count,
             "The fuel plan should forecast both shortages and assign refills, trees and refinery bills without duplicate work.");
         Require(expectedForecast.Food.Actions.Select(a => a.ActionKind).SequenceEqual(
             [FoodActionKind.CookMeal, FoodActionKind.ButcherCorpse, FoodActionKind.HuntMarkedPrey]) &&
             expectedForecast.Food.Actions.Select(a => a.WorkerPawnId).Distinct().Count() == 3 &&
-            expectedUrgent.Recovery.Actions.Count == 8 &&
-            expectedUrgent.Recovery.Actions.Select(a => a.TargetThingId).Distinct().Count() == 8 &&
-            expectedUrgent.Recovery.Actions.Select(a => a.WorkerPawnId).Distinct().Count() == 8 &&
+            expectedCrisis.Recovery.Actions.Count == 8 &&
+            expectedCrisis.Recovery.Actions.Select(a => a.TargetThingId).Distinct().Count() == 8 &&
+            expectedCrisis.Recovery.Actions.Select(a => a.WorkerPawnId).Distinct().Count() == 8 &&
             expectedForecast.Skill is { IsApprenticeRoute: false } &&
             expectedForecast.Baseline.Count == workTypes.Length * 2 &&
             expectedForecast.Baseline.All(p => p.ProposedPriority is >= 1 and <= 4),
@@ -191,38 +225,54 @@ internal static class GuardrailAndProfilingTests
         int duration = TickBudgetProfiler.WindowSize * TickBudgetProfiler.ForecastIntervalTicks;
         for (int tick = TickBudgetProfiler.UrgentIntervalTicks; tick <= duration; tick += TickBudgetProfiler.UrgentIntervalTicks)
         {
-            var urgent = RunUrgent();
+            bool forecastDue = tick % TickBudgetProfiler.ForecastIntervalTicks == 0;
+            var urgent = RunUrgent(forecastDue);
             Require(expectedUrgent.Medical.SequenceEqual(urgent.Medical) &&
-                expectedUrgent.Forecast.Consumers.SequenceEqual(urgent.Forecast.Consumers) &&
-                SameTotals(expectedUrgent.Forecast.TotalShortfallByFuel, urgent.Forecast.TotalShortfallByFuel) &&
-                SameTotals(expectedUrgent.Forecast.CriticalShortfallByFuel, urgent.Forecast.CriticalShortfallByFuel) &&
-                SameFuelActions(expectedUrgent.Fuel.Actions, urgent.Fuel.Actions) &&
-                expectedUrgent.Fuel.Alerts.SequenceEqual(urgent.Fuel.Alerts) &&
-                expectedUrgent.Recovery.Actions.SequenceEqual(urgent.Recovery.Actions) &&
-                expectedUrgent.Recovery.Alerts.SequenceEqual(urgent.Recovery.Alerts),
+                (forecastDue ? urgent.Crisis is null : urgent.Crisis is { } crisis && SameCrisis(expectedCrisis, crisis)),
                 "Repeating identical crisis snapshots should give identical urgent plans.");
 
-            if (tick % TickBudgetProfiler.ForecastIntervalTicks != 0)
+            if (!forecastDue)
                 continue;
 
             var forecast = RunForecast();
-            Require(expectedForecast.Food.Actions.SequenceEqual(forecast.Food.Actions) &&
+            Require(SameCrisis(expectedCrisis, forecast.Crisis) &&
+                expectedForecast.Food.Actions.SequenceEqual(forecast.Food.Actions) &&
                 expectedForecast.Food.Alerts.SequenceEqual(forecast.Food.Alerts) &&
                 expectedForecast.Skill == forecast.Skill && expectedForecast.Baseline.SequenceEqual(forecast.Baseline),
                 "Repeating identical colony snapshots should give identical forecast plans.");
         }
 
-        double overhead = profiler.AmortizedMicrosecondsPerTick;
+        double urgentMicroseconds = TickBudgetProfiler.ToMicroseconds(urgentElapsed);
+        double forecastMicroseconds = TickBudgetProfiler.ToMicroseconds(forecastElapsed);
+        double overhead = (urgentMicroseconds + forecastMicroseconds) / duration;
+        double urgentAverage = urgentMicroseconds / (duration / TickBudgetProfiler.UrgentIntervalTicks);
+        double forecastAverage = forecastMicroseconds / (duration / TickBudgetProfiler.ForecastIntervalTicks);
+        Console.WriteLine($"PROFILE 40-colonist sustained-crisis: urgent={urgentAverage:0.0}us ({maxUrgentBytes} B peak), forecast={forecastAverage:0.0}us ({maxForecastBytes} B peak), amortized={overhead:0.00}us/tick (budget 500us/tick)");
         Require(overhead < 500,
-            $"Snapshot and planning overhead was {overhead:0.##} µs/tick (urgent {profiler.Urgent.AverageMicroseconds:0.0} µs, forecast {profiler.Forecast.AverageMicroseconds:0.0} µs).");
-        Require(maxUrgentBytes <= 2 * 1024 * 1024 && maxForecastBytes <= 512 * 1024,
+            $"Snapshot and planning overhead was {overhead:0.##} µs/tick.");
+        Require(maxUrgentBytes < 2 * 1024 * 1024 && maxForecastBytes < 2 * 1024 * 1024,
             $"Peak allocation per cycle was {maxUrgentBytes:N0} bytes urgent and {maxForecastBytes:N0} bytes forecast.");
 
-        (IReadOnlyList<TriageAssignment> Medical, FuelPowerForecast Forecast, FuelSupplyChainPlan Fuel,
-            RecoveryCrisisPlan Recovery) RunUrgent()
+        (IReadOnlyList<TriageAssignment> Medical, CrisisPlans? Crisis) RunUrgent(bool forecastDue)
         {
             long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
             long start = Stopwatch.GetTimestamp();
+            var patients = ids.TakeLast(10).Select(i => new PatientTriageSnapshot(i, $"Patient {i}", X(i), Z(i), 1800 + 20 * i,
+                true, false, true, false, false, true)).ToArray();
+            var doctors = ids.Take(12).Select(i => new DoctorCandidateSnapshot(i, $"Doctor {i}", 0.5 + i * 0.05,
+                true, true, false, false, true, false)).ToArray();
+            var edges = (from doctor in doctors from patient in patients select new DoctorPatientEdge(doctor.PawnId,
+                patient.PatientId, true, (int)WorkerGuardrailScorer.ManhattanDistance(X(doctor.PawnId), Z(doctor.PawnId),
+                    patient.CellX, patient.CellZ) * 8, 60, 180)).ToArray();
+            var medical = MedicalTriagePlanner.Plan(patients, doctors, edges);
+            CrisisPlans? crisis = forecastDue ? null : RunCrisis();
+            urgentElapsed += Stopwatch.GetTimestamp() - start;
+            maxUrgentBytes = Math.Max(maxUrgentBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
+            return (medical, crisis);
+        }
+
+        CrisisPlans RunCrisis()
+        {
             var crisisWorkers = ids.Select(i => new CrisisWorkerSnapshot(i, $"Colonist {i}", X(i), Z(i), true, i % 3 != 0, true, Mood(i))).ToArray();
             var fuelWorkers = ids.Select(i => new FuelWorkerSnapshot(i, $"Colonist {i}", X(i), Z(i), true, i % 3 != 0, i % 2 == 0, Mood(i))).ToArray();
             var items = Enumerable.Range(100, 80).Select(i => new ExposedItemSnapshot(i, "Exposed stack", X(i), Z(i), 100 + i, 6,
@@ -236,53 +286,52 @@ internal static class GuardrailAndProfilingTests
             var refineries = Enumerable.Range(500, 10).Select(i => new RefineryBillCandidate(i, "Refinery", X(i), Z(i),
                 "Chemfuel", 35, true, $"bill-{i}", ids.Where(id => id % 2 == 0).ToDictionary(id => id,
                     _ => (IReadOnlyList<RefineryIngredient>)[new(i + 1000, "RawFungus", 70, 70, 0.05)]), true)).ToArray();
-            var patients = ids.TakeLast(10).Select(i => new PatientTriageSnapshot(i, $"Patient {i}", X(i), Z(i), 1800 + 20 * i,
-                true, false, true, false, false, true)).ToArray();
-            var doctors = ids.Take(12).Select(i => new DoctorCandidateSnapshot(i, $"Doctor {i}", 0.5 + i * 0.05,
-                true, true, false, false, true, false)).ToArray();
-            var edges = (from doctor in doctors from patient in patients select new DoctorPatientEdge(doctor.PawnId,
-                patient.PatientId, true, (int)WorkerGuardrailScorer.ManhattanDistance(X(doctor.PawnId), Z(doctor.PawnId),
-                    patient.CellX, patient.CellZ) * 8, 60, 180)).ToArray();
             FuelStockSnapshot[] stocks = [new("WoodLog", 36)];
 
-            var medical = MedicalTriagePlanner.Plan(patients, doctors, edges);
             var forecast = FuelPowerForecaster.Evaluate(consumers, [], stocks);
             var fuel = FuelSupplyChainPlanner.Plan(forecast, trees, refineries, fuelWorkers, false, surplusFoodNutrition: 100);
             var recovery = RecoveryCrisisPlanner.Plan(items, plants, crisisWorkers, true);
-            long elapsed = Stopwatch.GetTimestamp() - start;
-            maxUrgentBytes = Math.Max(maxUrgentBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
-            profiler.RecordUrgent(TickBudgetProfiler.ToMicroseconds(elapsed));
-            return (medical, forecast, fuel, recovery);
+            return new(forecast, fuel, recovery);
         }
 
-        (FoodSupplyChainPlan Food, SkillRoutingDecision? Skill, IReadOnlyList<WorkPriorityProposal> Baseline) RunForecast()
+        (CrisisPlans Crisis, FoodSupplyChainPlan Food, SkillRoutingDecision? Skill, IReadOnlyList<WorkPriorityProposal> Baseline) RunForecast()
         {
             long allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
             long start = Stopwatch.GetTimestamp();
-            var foodWorkers = ids.Select(i => new FoodWorkerSnapshot(i, $"Colonist {i}", X(i), Z(i), i % 3 == 0, i % 4 == 0, i % 5 == 0, true, Mood(i))).ToArray();
-            var skillWorkers = ids.Select(i => new SkillWorkerSnapshot(i, $"Colonist {i}", 4 + i % 13, PassionTier.Minor,
-                i % 13, true, i % 4 != 0, X(i) * X(i) + Z(i) * Z(i), MoodRisk: Mood(i))).ToArray();
             var pawns = ids.Select(i => new PawnWorkSnapshot(i, $"Colonist {i}", workTypes.ToDictionary(work => work,
                 _ => new WorkTypeAptitude(false, 0, new(true, 4 + i % 13, PassionTier.Minor), 1)))).ToArray();
             var demands = workTypes.Select(work => new WorkTypeDemandSnapshot(work, work, false, true, 2, 4, true)).ToArray();
+            var baseline = BaselinePriorityOptimizer.Evaluate(pawns, demands, locks, lastChange, 600);
+            var crisis = RunCrisis();
+            var foodWorkers = ids.Select(i => new FoodWorkerSnapshot(i, $"Colonist {i}", X(i), Z(i), i % 3 == 0, i % 4 == 0, i % 5 == 0, true, Mood(i))).ToArray();
             FoodTargetSnapshot[] foodTargets =
             [
                 new(600, "Stove", 4, 5, FoodActionKind.CookMeal, 0, false, false),
                 new(601, "Butcher table", 6, 4, FoodActionKind.ButcherCorpse, 0, false, false),
                 new(602, "Marked prey", 25, 50, FoodActionKind.HuntMarkedPrey, 20, true, false)
             ];
-            var task = new ManagedSkillTask("wall", "Construction", TaskStakes.LowStakes, true, 0, 20, 8, 3);
-
             var food = FoodSupplyChainPlanner.Plan(HungryColony with { DailyNutritionDemand = 64, RawCookableNutrition = 32 },
                 foodTargets, foodWorkers, false, false);
+            var skillWorkers = ids.Select(i => new SkillWorkerSnapshot(i, $"Colonist {i}", 4 + i % 13, PassionTier.Minor,
+                i % 13, true, i % 4 != 0, X(i) * X(i) + Z(i) * Z(i), MoodRisk: Mood(i))).ToArray();
+            var task = new ManagedSkillTask("wall", "Construction", TaskStakes.LowStakes, true, 0, 20, 8, 3);
             var skill = SkillRoutingPlanner.SelectWorker(task, skillWorkers, 600);
-            var baseline = BaselinePriorityOptimizer.Evaluate(pawns, demands, locks, lastChange, 600);
-            long elapsed = Stopwatch.GetTimestamp() - start;
+            forecastElapsed += Stopwatch.GetTimestamp() - start;
             maxForecastBytes = Math.Max(maxForecastBytes, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
-            profiler.RecordForecast(TickBudgetProfiler.ToMicroseconds(elapsed));
-            return (food, skill, baseline);
+            return (crisis, food, skill, baseline);
         }
     }
+
+    private readonly record struct CrisisPlans(FuelPowerForecast Forecast, FuelSupplyChainPlan Fuel, RecoveryCrisisPlan Recovery);
+
+    private static bool SameCrisis(CrisisPlans expected, CrisisPlans actual) =>
+        expected.Forecast.Consumers.SequenceEqual(actual.Forecast.Consumers) &&
+        SameTotals(expected.Forecast.TotalShortfallByFuel, actual.Forecast.TotalShortfallByFuel) &&
+        SameTotals(expected.Forecast.CriticalShortfallByFuel, actual.Forecast.CriticalShortfallByFuel) &&
+        SameFuelActions(expected.Fuel.Actions, actual.Fuel.Actions) &&
+        expected.Fuel.Alerts.SequenceEqual(actual.Fuel.Alerts) &&
+        expected.Recovery.Actions.SequenceEqual(actual.Recovery.Actions) &&
+        expected.Recovery.Alerts.SequenceEqual(actual.Recovery.Alerts);
 
     private static bool SameTotals(IReadOnlyDictionary<string, int> expected, IReadOnlyDictionary<string, int> actual) =>
         expected.Count == actual.Count && expected.All(pair => actual.TryGetValue(pair.Key, out int units) && units == pair.Value);
