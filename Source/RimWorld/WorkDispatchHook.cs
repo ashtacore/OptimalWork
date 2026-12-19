@@ -16,9 +16,13 @@ internal static class WorkDispatchHook
             return true;
 
         var component = map.GetComponent<OptimalWorkMapComponent>();
+        if (component is null)
+            return true;
+
         int tick = Find.TickManager.TicksGame;
-        var claim = component?.Claims.GetReadyClaimForPawn(pawn.thingIDNumber, __instance.emergency, tick);
-        if (component is null || claim is null)
+        component.ReplanAfterBedDelivery(tick);
+        var claim = component.Claims.GetReadyClaimForPawn(pawn.thingIDNumber, __instance.emergency, tick);
+        if (claim is null)
             return true;
 
         var order = claim.Order;
@@ -37,6 +41,8 @@ internal static class WorkDispatchHook
 
         __result = new ThinkResult(job, __instance, job.workGiverDef.tagToGive);
         component.Claims.MarkDispatched(order.OrderId, job.loadID, tick);
+        if (job.def == JobDefOf.Rescue && job.targetA.Thing is Pawn patient)
+            component.TrackRescuePatient(patient, pawn);
         return false;
     }
 
@@ -48,21 +54,23 @@ internal static class WorkDispatchHook
     internal static WorkGiver_Scanner? GetScannerInPass(
         Pawn pawn, DispatchClaimCoordinator claims, ActiveDispatchClaim claim, bool isEmergencyPass, int tick)
     {
-        WorkGiver_Scanner? scanner = null;
+        var scanner = FindScannerInPass(pawn, claim.Order.WorkGiverDefName, isEmergencyPass);
+        return claims.ValidatePassMembership(claim, scanner is not null, tick) ? scanner : null;
+    }
+
+    internal static WorkGiver_Scanner? FindScannerInPass(Pawn pawn, string defName, bool isEmergencyPass)
+    {
         if (pawn.workSettings is { EverWork: true, Initialized: true } settings)
         {
             var workGivers = isEmergencyPass ? settings.WorkGiversInOrderEmergency : settings.WorkGiversInOrderNormal;
             foreach (var worker in workGivers)
             {
-                if (worker is WorkGiver_Scanner candidate && worker.def.defName == claim.Order.WorkGiverDefName)
-                {
-                    scanner = candidate;
-                    break;
-                }
+                if (worker is WorkGiver_Scanner candidate && worker.def.defName == defName)
+                    return candidate;
             }
         }
 
-        return claims.ValidatePassMembership(claim, scanner is not null, tick) ? scanner : null;
+        return null;
     }
 
     private static Job? TryGetDispatchJob(
@@ -70,11 +78,25 @@ internal static class WorkDispatchHook
     {
         try
         {
-            if (!TryGetEligibleTarget(pawn, component, order.Target, scanner, out var target))
-                return null;
+            var target = component.ResolveDispatchTarget(order.Target);
 
             Job? job;
-            if (target.Thing is Thing thing)
+            if (order.Category == AutomationCategory.MedicalTriage)
+            {
+                if (target.Thing is not Pawn patient || !MedicalTriageCollector.IsCurrentAction(patient, scanner) ||
+                    !IsMedicalWorkReady(pawn, patient, scanner, out _) ||
+                    !MedicalTriageCollector.HasMedicalStaffingCapacity(pawn.Map, pawn.thingIDNumber))
+                {
+                    return null;
+                }
+
+                job = scanner is WorkGiver_TendSelfEmergency
+                    ? scanner.NonScanJob(pawn)
+                    : scanner.JobOnThing(pawn, patient, forced: false);
+            }
+            else if (!IsEligibleTarget(pawn, target, scanner))
+                return null;
+            else if (target.Thing is Thing thing)
                 job = scanner.HasJobOnThing(pawn, thing, forced: false) ? scanner.JobOnThing(pawn, thing, forced: false) : null;
             else
                 job = scanner.HasJobOnCell(pawn, target.Cell, forced: false) ? scanner.JobOnCell(pawn, target.Cell, forced: false) : null;
@@ -95,31 +117,9 @@ internal static class WorkDispatchHook
     {
         try
         {
-            // RimWorld 1.7.5041's base predicates create jobs. Only use reviewed overrides here.
-            var type = scanner.GetType();
-            bool isRescue = type == typeof(WorkGiver_RescueDowned);
-            bool isSelfTend = type == typeof(WorkGiver_TendSelf);
-            if (!isRescue && !isSelfTend && type != typeof(WorkGiver_Tend) && type != typeof(WorkGiver_TendOther) &&
-                type != typeof(WorkGiver_TendOtherUrgent) && type != typeof(WorkGiver_TendOther_Humanlike) &&
-                type != typeof(WorkGiver_TendOther_Animal))
-            {
-                return false;
-            }
-
-            if (!TryGetEligibleTarget(pawn, component, order.Target, scanner, out var target) ||
-                target.Thing is not Pawn patient)
-            {
-                return false;
-            }
-
-            if (isRescue)
-                return IsRescueReady(pawn, patient);
-
-            // Self-tend can set a global job failure reason when the player's setting is disabled.
-            if (isSelfTend && pawn.playerSettings?.selfTend != true)
-                return false;
-
-            return scanner.HasJobOnThing(pawn, patient, forced: false);
+            return component.ResolveDispatchTarget(order.Target).Thing is Pawn patient &&
+                (order.Category != AutomationCategory.MedicalTriage || MedicalTriageCollector.IsCurrentAction(patient, scanner)) &&
+                IsMedicalWorkReady(pawn, patient, scanner, out _);
         }
         catch (Exception exception)
         {
@@ -128,27 +128,49 @@ internal static class WorkDispatchHook
         }
     }
 
-    private static bool IsRescueReady(Pawn rescuer, Pawn patient)
+    internal static bool IsMedicalWorkReady(
+        Pawn pawn, Pawn patient, WorkGiver_Scanner scanner, out Building_Bed? rescueBed)
+    {
+        rescueBed = null;
+        // The base scanner predicate can create a job. Only call the reviewed medical predicates.
+        var type = scanner.GetType();
+        bool isRescue = scanner is WorkGiver_RescueDowned;
+        bool isSelfTend = type == typeof(WorkGiver_TendSelf) || type == typeof(WorkGiver_TendSelfEmergency);
+        if ((!isRescue && !isSelfTend && type != typeof(WorkGiver_Tend) && type != typeof(WorkGiver_TendOther) &&
+             type != typeof(WorkGiver_TendOtherUrgent) && type != typeof(WorkGiver_TendOther_Humanlike) &&
+             type != typeof(WorkGiver_TendOther_Animal)) ||
+            (isSelfTend && (patient != pawn || pawn.playerSettings?.selfTend != true)) ||
+            !IsEligibleTarget(pawn, patient, scanner))
+        {
+            return false;
+        }
+
+        if (!isRescue)
+            return scanner.HasJobOnThing(pawn, patient, forced: false);
+
+        rescueBed = FindReadyRescueBed(pawn, patient);
+        return rescueBed is not null;
+    }
+
+    private static Building_Bed? FindReadyRescueBed(Pawn rescuer, Pawn patient)
     {
         // Infant rescue uses a separate childcare destination check. Leave it to normal selection.
         if (ChildcareUtility.CanSuckle(patient, out _) ||
             !HealthAIUtility.CanRescueNow(rescuer, patient, forced: false))
         {
-            return false;
+            return null;
         }
 
         // Match the bed selection in JobOnThing and check the reservation made by its job driver.
         var bed = RestUtility.FindBedFor(patient, rescuer, checkSocialProperness: false,
             ignoreOtherReservations: false, guestStatus: patient.GuestStatus);
         return bed is { Spawned: true } && bed.Map == rescuer.Map && !bed.IsForbidden(rescuer) &&
-            patient.CanReserve(bed) && rescuer.CanReserve(bed, maxPawns: bed.SleepingSlotsCount, stackCount: 0);
+            patient.CanReserve(bed) && rescuer.CanReserve(bed) &&
+            rescuer.CanReserve(bed, maxPawns: bed.SleepingSlotsCount, stackCount: 0) ? bed : null;
     }
 
-    private static bool TryGetEligibleTarget(
-        Pawn pawn, OptimalWorkMapComponent component, DispatchTargetKey key,
-        WorkGiver_Scanner worker, out LocalTargetInfo target)
+    private static bool IsEligibleTarget(Pawn pawn, LocalTargetInfo target, WorkGiver_Scanner worker)
     {
-        target = LocalTargetInfo.Invalid;
         var giver = worker.def;
         if (giver.workType is not WorkTypeDef workType ||
             pawn.workSettings is not { EverWork: true, Initialized: true } settings ||
@@ -159,7 +181,6 @@ internal static class WorkDispatchHook
             return false;
         }
 
-        target = component.ResolveDispatchTarget(key);
         if (!target.IsValid || target.Cell.IsForbidden(pawn) || !pawn.CanReserve(target) ||
             (!worker.AllowUnreachable && !pawn.CanReach(target, worker.PathEndMode, worker.MaxPathDanger(pawn))))
         {

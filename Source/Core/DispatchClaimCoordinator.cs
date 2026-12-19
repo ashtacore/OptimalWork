@@ -87,6 +87,9 @@ public sealed class DispatchClaimCoordinator
             : null;
 
     public bool ValidatePassMembership(ActiveDispatchClaim claim, bool isWorkGiverInPass, int currentTick)
+        => ValidateClaimEligibility(claim, isWorkGiverInPass, currentTick);
+
+    public bool ValidateClaimEligibility(ActiveDispatchClaim claim, bool isEligible, int currentTick)
     {
         if (!TryGetLiveClaim(claim.Order.OrderId, currentTick, out var liveClaim) ||
             !ReferenceEquals(liveClaim, claim))
@@ -94,7 +97,7 @@ public sealed class DispatchClaimCoordinator
             return false;
         }
 
-        if (isWorkGiverInPass)
+        if (isEligible)
             return true;
 
         ReleaseClaim(claim.Order.OrderId, false, currentTick);

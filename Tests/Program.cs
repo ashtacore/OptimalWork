@@ -41,7 +41,16 @@ internal static class Program
             (nameof(DispatchClaimCoordinatorTests.InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown), DispatchClaimCoordinatorTests.InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown),
             (nameof(DispatchClaimCoordinatorTests.ManualStopBlocksMatchingActiveTreatmentAndAllowsMatchingOrdinaryJob), DispatchClaimCoordinatorTests.ManualStopBlocksMatchingActiveTreatmentAndAllowsMatchingOrdinaryJob),
             (nameof(DispatchClaimCoordinatorTests.UnreadyReplacementPreservesInterruptCooldown), DispatchClaimCoordinatorTests.UnreadyReplacementPreservesInterruptCooldown),
-            (nameof(DispatchClaimCoordinatorTests.MissingLivePassMembershipReleasesClaimWithoutSnoozing), DispatchClaimCoordinatorTests.MissingLivePassMembershipReleasesClaimWithoutSnoozing)
+            (nameof(DispatchClaimCoordinatorTests.MissingLivePassMembershipReleasesClaimWithoutSnoozing), DispatchClaimCoordinatorTests.MissingLivePassMembershipReleasesClaimWithoutSnoozing),
+            (nameof(MedicalTriagePlannerTests.NearbyBackupDoctorSelectedWhenDistantSpecialistCannotArriveInTime), MedicalTriagePlannerTests.NearbyBackupDoctorSelectedWhenDistantSpecialistCannotArriveInTime),
+            (nameof(MedicalTriagePlannerTests.TwoDoctorsAreNeverAssignedToSamePatient), MedicalTriagePlannerTests.TwoDoctorsAreNeverAssignedToSamePatient),
+            (nameof(MedicalTriagePlannerTests.SpecialistPreferredWhenBothDoctorsCanArriveWithSafeSlack), MedicalTriagePlannerTests.SpecialistPreferredWhenBothDoctorsCanArriveWithSafeSlack),
+            (nameof(MedicalTriagePlannerTests.PositiveSlackCoverageTakesPrecedenceOverSpecialistQuality), MedicalTriagePlannerTests.PositiveSlackCoverageTakesPrecedenceOverSpecialistQuality),
+            (nameof(MedicalTriagePlannerTests.SingleSlotGoesToPatientWithLessSlackDespiteLaterDeath), MedicalTriagePlannerTests.SingleSlotGoesToPatientWithLessSlackDespiteLaterDeath),
+            (nameof(MedicalTriagePlannerTests.DownedDoctorReleasesOnlySlotForBackupInSameCycle), MedicalTriagePlannerTests.DownedDoctorReleasesOnlySlotForBackupInSameCycle),
+            (nameof(MedicalTriagePlannerTests.DownedPatientOutsideBedGetsRescueFirstThenDirectTendAfterBedDelivery), MedicalTriagePlannerTests.DownedPatientOutsideBedGetsRescueFirstThenDirectTendAfterBedDelivery),
+            (nameof(MedicalTriagePlannerTests.SelfTendBlockedWhenPatientDisallowsSelfTend), MedicalTriagePlannerTests.SelfTendBlockedWhenPatientDisallowsSelfTend),
+            (nameof(MedicalTriagePlannerTests.EmergencyDoctorCapLimitsNewAssignmentsWithoutBlockingExistingCare), MedicalTriagePlannerTests.EmergencyDoctorCapLimitsNewAssignmentsWithoutBlockingExistingCare)
         ];
 
         int failures = 0;

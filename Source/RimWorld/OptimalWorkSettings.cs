@@ -17,6 +17,7 @@ public sealed class OptimalWorkSettings : ModSettings
     public bool AllowAutoDesignateHunts;
     public bool AllowAutoPrisonerTrainingBills;
     public bool AllowEmergencyInterrupts;
+    public int MaxEmergencyDoctors;
     public bool ShowStatusPanel = true;
 
     public AutomationPolicy ToPolicy() => ToPolicy(GlobalMode);
@@ -44,6 +45,7 @@ public sealed class OptimalWorkSettings : ModSettings
         Scribe_Values.Look(ref AllowAutoDesignateHunts, "allowAutoDesignateHunts", false);
         Scribe_Values.Look(ref AllowAutoPrisonerTrainingBills, "allowAutoPrisonerTrainingBills", false);
         Scribe_Values.Look(ref AllowEmergencyInterrupts, "allowEmergencyInterrupts", false);
+        Scribe_Values.Look(ref MaxEmergencyDoctors, "maxEmergencyDoctors", 0);
         Scribe_Values.Look(ref ShowStatusPanel, "showStatusPanel", true);
     }
 }
