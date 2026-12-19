@@ -33,6 +33,7 @@ public static class BaselinePriorityOptimizer
             double bestScore = 0;
             foreach (var pawn in pawns)
             {
+                // A pawn who cannot perform the active demand cannot fill a coverage slot, even with a locked priority.
                 if (!pawn.WorkTypes.TryGetValue(demand.DefName, out var cell) ||
                     cell.Disabled || !double.IsFinite(cell.CapacityFactor) || cell.CapacityFactor <= 0)
                 {

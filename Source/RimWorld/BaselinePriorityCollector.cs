@@ -8,7 +8,8 @@ namespace OptimalWork.RimWorld;
 
 internal static class BaselinePriorityCollector
 {
-    internal static List<PawnWorkSnapshot> CollectPawns(Map map, List<WorkTypeDef> workTypes)
+    internal static List<PawnWorkSnapshot> CollectPawns(Map map, List<WorkTypeDef> workTypes,
+        Dictionary<WorkTypeDef, List<WorkGiverDef>> demandGivers)
     {
         var colonists = map.mapPawns.FreeColonistsSpawned;
         var snapshots = new List<PawnWorkSnapshot>(colonists.Count);
@@ -28,7 +29,9 @@ internal static class BaselinePriorityCollector
             {
                 bool disabled = pawn.WorkTypeIsDisabled(workType);
                 var skill = disabled ? default : SummarizeSkill(pawn, workType, samples);
-                double workCapacity = !disabled && capacity > 0 && CanPerformWork(capacities, workType) ? capacity : 0;
+                double workCapacity = !disabled && capacity > 0 &&
+                    CanPerformWork(capacities, demandGivers.GetValueOrDefault(workType) ?? workType.workGiversByPriority)
+                    ? capacity : 0;
                 cells.Add(workType.defName, new WorkTypeAptitude(disabled, settings.GetPriority(workType), skill, workCapacity));
             }
 
@@ -61,8 +64,10 @@ internal static class BaselinePriorityCollector
         return WorkSkillCalculator.Summarize(samples);
     }
 
-    internal static List<WorkTypeDemandSnapshot> CollectDemand(Map map, List<WorkTypeDef> workTypes)
+    internal static List<WorkTypeDemandSnapshot> CollectDemand(Map map, List<WorkTypeDef> workTypes,
+        out Dictionary<WorkTypeDef, List<WorkGiverDef>> demandGivers)
     {
+        demandGivers = new();
         var (hasCycle, sowing, harvest) = CountGrowingWork(map);
         var designations = new Dictionary<DesignationDef, int>();
         foreach (var designation in map.designationManager.AllDesignations)
@@ -103,7 +108,7 @@ internal static class BaselinePriorityCollector
             }
         }
 
-        var billsByTable = new Dictionary<ThingDef, int>();
+        var billsByTable = new Dictionary<ThingDef, BillDemandByWorkType>();
         foreach (var thing in map.listerThings.ThingsInGroup(ThingRequestGroup.PotentialBillGiver))
         {
             if (thing is not Building_WorkTable table || table.Faction != Faction.OfPlayer ||
@@ -114,8 +119,16 @@ internal static class BaselinePriorityCollector
 
             foreach (var bill in table.BillStack.Bills)
             {
-                if (!bill.deleted && !bill.suspended && bill.ShouldDoNow())
-                    billsByTable[table.def] = billsByTable.GetValueOrDefault(table.def) + 1;
+                if (!HasBillDemand(bill))
+                    continue;
+
+                if (!billsByTable.TryGetValue(table.def, out var billDemand))
+                {
+                    billDemand = new BillDemandByWorkType();
+                    billsByTable.Add(table.def, billDemand);
+                }
+
+                billDemand.Add(bill.recipe.requiredGiverWorkType?.defName);
             }
         }
 
@@ -130,7 +143,8 @@ internal static class BaselinePriorityCollector
             int frameWork = 0;
             int humanCare = 0;
             int animalCare = 0;
-            bool upcoming = false;
+            List<WorkGiverDef>? backlogGivers = null;
+            List<WorkGiverDef>? cycleGivers = null;
 
             // Attribute observed work through the live givers, including givers moved by XML patches.
             foreach (var giver in workType.workGiversByPriority)
@@ -141,50 +155,91 @@ internal static class BaselinePriorityCollector
 
                 if (typeof(WorkGiver_DoBill).IsAssignableFrom(type))
                 {
+                    bool hasBillWork = false;
                     if (giver.fixedBillGiverDefs is { } tables)
                     {
                         foreach (var table in tables)
                         {
+                            if (!billsByTable.TryGetValue(table, out var billDemand))
+                                continue;
+
+                            int tableWork = billDemand.CountFor(workType.defName);
+                            if (tableWork == 0)
+                                continue;
+
+                            hasBillWork = true;
                             if (billTables.Add(table))
-                                work += billsByTable.GetValueOrDefault(table);
+                                work += tableWork;
                         }
                     }
+                    if (hasBillWork)
+                        (backlogGivers ??= new()).Add(giver);
                     continue;
                 }
 
-                if (!giverClasses.Add(type))
-                    continue;
-
+                int giverWork;
                 if (typeof(WorkGiver_GrowerSow).IsAssignableFrom(type))
                 {
-                    upcoming |= hasCycle;
-                    work += sowing;
+                    if (hasCycle)
+                        (cycleGivers ??= new()).Add(giver);
+                    giverWork = sowing;
                 }
                 else if (typeof(WorkGiver_GrowerHarvest).IsAssignableFrom(type))
                 {
-                    upcoming |= hasCycle;
-                    work += harvest;
+                    if (hasCycle)
+                        (cycleGivers ??= new()).Add(giver);
+                    giverWork = harvest;
                 }
                 else if (typeof(WorkGiver_ConstructDeliverResourcesToBlueprints).IsAssignableFrom(type))
-                    work += blueprints;
+                    giverWork = blueprints;
                 else if (typeof(WorkGiver_ConstructDeliverResourcesToFrames).IsAssignableFrom(type) ||
                          typeof(WorkGiver_ConstructFinishFrames).IsAssignableFrom(type))
+                {
+                    if (frames > 0)
+                        (backlogGivers ??= new()).Add(giver);
                     frameWork = frames;
+                    continue;
+                }
                 else if (typeof(WorkGiver_HaulGeneral).IsAssignableFrom(type))
-                    work += Math.Max(haulable, designations.GetValueOrDefault(DesignationDefOf.Haul));
+                    giverWork = Math.Max(haulable, designations.GetValueOrDefault(DesignationDefOf.Haul));
                 else if (typeof(WorkGiver_TendOtherUrgent).IsAssignableFrom(type))
                 {
                     humanCare = Math.Max(humanCare, urgentHumanPatients);
                     animalCare = Math.Max(animalCare, urgentAnimalPatients);
+                    if (urgentHumanPatients > 0 || urgentAnimalPatients > 0)
+                        (backlogGivers ??= new()).Add(giver);
+                    continue;
                 }
                 else if (typeof(WorkGiver_TendOther_Animal).IsAssignableFrom(type))
+                {
                     animalCare = animalPatients;
+                    if (animalPatients > 0)
+                        (backlogGivers ??= new()).Add(giver);
+                    continue;
+                }
                 else if (typeof(WorkGiver_TendOther).IsAssignableFrom(type))
+                {
                     humanCare = humanPatients;
+                    if (humanPatients > 0)
+                        (backlogGivers ??= new()).Add(giver);
+                    continue;
+                }
                 else
-                    work += CountDesignatedWork(type, designations);
+                    giverWork = CountDesignatedWork(type, designations);
+
+                if (giverWork > 0)
+                {
+                    (backlogGivers ??= new()).Add(giver);
+                    if (giverClasses.Add(type))
+                        work += giverWork;
+                }
             }
 
+            // A standing cycle supplies eligibility when there's no current backlog to cover.
+            if ((backlogGivers ?? cycleGivers) is { } activeGivers)
+                demandGivers.Add(workType, activeGivers);
+
+            bool upcoming = cycleGivers is not null;
             work += frameWork + humanCare + animalCare;
             int minimum = workType.requireCapableColonist || work > 0 || upcoming ? 1 : 0;
             // Bound the effect of large queues so aptitude still distinguishes specialists.
@@ -196,9 +251,25 @@ internal static class BaselinePriorityCollector
         return demands;
     }
 
-    private static bool CanPerformWork(PawnCapacitiesHandler capacities, WorkTypeDef workType)
+    private static bool HasBillDemand(Bill bill)
     {
-        foreach (var giver in workType.workGiversByPriority)
+        if (bill.suspended || bill.deleted || bill is Bill_Autonomous { State: FormingState.Forming })
+            return false;
+
+        if (bill is not Bill_Production production || production.repeatMode == BillRepeatModeDefOf.Forever)
+            return true;
+        if (production.repeatMode == BillRepeatModeDefOf.RepeatCount)
+            return production.repeatCount > 0;
+        if (production.repeatMode != BillRepeatModeDefOf.TargetCount)
+            return false;
+
+        return BillDemandEvaluator.HasTargetDemand(production.recipe.WorkerCounter.CountProducts(production),
+            production.targetCount, production.pauseWhenSatisfied, production.paused, production.unpauseWhenYouHave);
+    }
+
+    private static bool CanPerformWork(PawnCapacitiesHandler capacities, List<WorkGiverDef> givers)
+    {
+        foreach (var giver in givers)
         {
             if (giver.requiredCapacities is not { Count: > 0 } required ||
                 required.TrueForAll(capacities.CapableOf))
@@ -207,7 +278,7 @@ internal static class BaselinePriorityCollector
             }
         }
 
-        return workType.workGiversByPriority.Count == 0;
+        return givers.Count == 0;
     }
 
     private static (bool Upcoming, int Sowing, int Harvest) CountGrowingWork(Map map)
@@ -215,20 +286,38 @@ internal static class BaselinePriorityCollector
         bool upcoming = false;
         int sowing = 0;
         int harvest = 0;
+        var seenCells = new HashSet<IntVec3>();
+        foreach (var grower in map.listerBuildings.AllBuildingsColonistOfClass<Building_PlantGrower>())
+        {
+            // The building controls crop choice and sowing when it overlaps a zone.
+            CountCells(grower, allowSow: true);
+        }
+
         foreach (var zone in map.zoneManager.AllZones)
         {
-            if (zone is not Zone_Growing growing)
-                continue;
+            if (zone is Zone_Growing growing)
+                CountCells(growing, growing.allowSow);
+        }
 
-            var crop = growing.GetPlantDefToGrow();
-            upcoming |= growing.allowSow && growing.Cells.Count > 0;
-            foreach (var cell in growing.Cells)
+        return (upcoming, sowing, harvest);
+
+        void CountCells(IPlantToGrowSettable grower, bool allowSow)
+        {
+            var crop = grower.GetPlantDefToGrow();
+            bool canSow = allowSow && grower.CanAcceptSowNow();
+            foreach (var cell in grower.Cells)
             {
+                if (!seenCells.Add(cell))
+                    continue;
+
+                upcoming |= allowSow;
                 var plant = cell.GetPlant(map);
                 if (plant is not null)
                 {
                     upcoming = true;
-                    if ((growing.allowCut || plant.def == crop) && plant.HarvestableNow &&
+                    var zone = grower as Zone_Growing ?? cell.GetZone(map) as Zone_Growing;
+                    bool allowCut = zone?.allowCut != false;
+                    if ((allowCut || plant.def == crop) && plant.HarvestableNow &&
                         plant.LifeStage == PlantLifeStage.Mature && plant.CanYieldNow() && plant.def.plant.autoHarvestable &&
                         (!plant.TryGetComp<CompPlantPreventCutting>(out var protection) || !protection.PreventCutting) &&
                         !plant.IsForbidden(Faction.OfPlayer))
@@ -237,15 +326,13 @@ internal static class BaselinePriorityCollector
                     }
                 }
 
-                if (plant?.def != crop && growing.allowSow && growing.CanAcceptSowNow() &&
+                if (plant?.def != crop && canSow &&
                     PlantUtility.GrowthSeasonNow(cell, map, crop) && PlantUtility.CanNowPlantAt(crop, cell, map))
                 {
                     sowing++;
                 }
             }
         }
-
-        return (upcoming, sowing, harvest);
     }
 
     private static int CountPlayerConstruction(Map map, ThingRequestGroup group)

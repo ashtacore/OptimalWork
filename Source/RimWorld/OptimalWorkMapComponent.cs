@@ -67,24 +67,22 @@ public sealed class OptimalWorkMapComponent : MapComponent
     private void EvaluateBaselinePriorities(int tick)
     {
         PendingBaselineProposals.Clear();
-        var mode = EffectivePolicy.GetEffectiveMode(AutomationCategory.BaselinePriorities);
-        if (mode is null)
+        var effectiveMode = EffectivePolicy.GetEffectiveMode(AutomationCategory.BaselinePriorities);
+        if (effectiveMode is not (AutomationMode.Recommend or AutomationMode.Auto))
             return;
 
         var workTypes = DefDatabase<WorkTypeDef>.AllDefsListForReading;
-        var pawns = BaselinePriorityCollector.CollectPawns(map, workTypes);
-        var demands = BaselinePriorityCollector.CollectDemand(map, workTypes);
+        var demands = BaselinePriorityCollector.CollectDemand(map, workTypes, out var demandGivers);
+        var pawns = BaselinePriorityCollector.CollectPawns(map, workTypes, demandGivers);
         var proposals = BaselinePriorityOptimizer.Evaluate(pawns, demands, PriorityLocks, _baselineChangeTicks, tick);
-        if (mode == AutomationMode.Monitor)
-            return;
 
-        if (mode == AutomationMode.Recommend || !Find.PlaySettings.useWorkPriorities)
+        if (effectiveMode == AutomationMode.Recommend || !Find.PlaySettings.useWorkPriorities)
         {
             PendingBaselineProposals.AddRange(proposals);
             return;
         }
 
-        if (proposals.Count == 0)
+        if (effectiveMode != AutomationMode.Auto || proposals.Count == 0)
             return;
 
         var colonists = new Dictionary<int, Pawn>();

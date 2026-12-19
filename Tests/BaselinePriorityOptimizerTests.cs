@@ -70,6 +70,20 @@ internal static class BaselinePriorityOptimizerTests
             "A material change should become eligible when the cooldown expires.");
     }
 
+    public static void LockedIncapableDoctorLeavesCoverageForCapableBackup()
+    {
+        const string doctor = "Doctor";
+        var incapable = Pawn(1, (doctor, Aptitude(18, 1, capacity: 0)));
+        var backup = Pawn(2, (doctor, Aptitude(6, 0)));
+        var locks = new PriorityLockStore();
+        locks.SetCellLock(1, doctor, true);
+
+        var proposals = Evaluate([incapable, backup], [Demand(doctor)], locks);
+        Require(proposals.Count == 1 && proposals[0].PawnId == 2 &&
+            proposals[0].WorkTypeDefName == doctor && proposals[0].ProposedPriority > 0,
+            "A doctor who cannot tend must leave the coverage slot open for the capable backup.");
+    }
+
     public static void LockedCellsAndLockedPawnsProduceZeroProposals()
     {
         var cellLocked = Pawn(1, (Cooking, Aptitude(18, 0)));

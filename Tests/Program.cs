@@ -25,9 +25,14 @@ internal static class Program
             (nameof(BaselinePriorityOptimizerTests.ApproachingHarvestKeepsGrowingActiveWithoutIdleDemotion), BaselinePriorityOptimizerTests.ApproachingHarvestKeepsGrowingActiveWithoutIdleDemotion),
             (nameof(BaselinePriorityOptimizerTests.BestSpecialistReceivesTopPriorityOverLowSkillPawn), BaselinePriorityOptimizerTests.BestSpecialistReceivesTopPriorityOverLowSkillPawn),
             (nameof(BaselinePriorityOptimizerTests.CoverageInvariantAssignsBackupEvenWhenPawnHasHigherOtherSkill), BaselinePriorityOptimizerTests.CoverageInvariantAssignsBackupEvenWhenPawnHasHigherOtherSkill),
+            (nameof(BaselinePriorityOptimizerTests.LockedIncapableDoctorLeavesCoverageForCapableBackup), BaselinePriorityOptimizerTests.LockedIncapableDoctorLeavesCoverageForCapableBackup),
             (nameof(BaselinePriorityOptimizerTests.HysteresisAndCooldownBlockMarginalPriorityThrashing), BaselinePriorityOptimizerTests.HysteresisAndCooldownBlockMarginalPriorityThrashing),
             (nameof(BaselinePriorityOptimizerTests.LockedCellsAndLockedPawnsProduceZeroProposals), BaselinePriorityOptimizerTests.LockedCellsAndLockedPawnsProduceZeroProposals),
-            (nameof(BaselinePriorityOptimizerTests.DisabledWorkTypesAreNeverProposed), BaselinePriorityOptimizerTests.DisabledWorkTypesAreNeverProposed)
+            (nameof(BaselinePriorityOptimizerTests.DisabledWorkTypesAreNeverProposed), BaselinePriorityOptimizerTests.DisabledWorkTypesAreNeverProposed),
+            (nameof(BillDemandEvaluatorTests.TargetDemandStopsAtThePauseThreshold), BillDemandEvaluatorTests.TargetDemandStopsAtThePauseThreshold),
+            (nameof(BillDemandEvaluatorTests.PausedTargetDemandReturnsAtTheResumeThreshold), BillDemandEvaluatorTests.PausedTargetDemandReturnsAtTheResumeThreshold),
+            (nameof(BillDemandEvaluatorTests.SharedCampfireDemandFollowsLiveRecipeRestrictions), BillDemandEvaluatorTests.SharedCampfireDemandFollowsLiveRecipeRestrictions),
+            (nameof(BillDemandEvaluatorTests.UnrestrictedBillContributesToEachMatchingWorkType), BillDemandEvaluatorTests.UnrestrictedBillContributesToEachMatchingWorkType)
         ];
 
         int failures = 0;
