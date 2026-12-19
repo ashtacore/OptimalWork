@@ -40,17 +40,25 @@ public sealed class Alert_OptimalWorkBlockers : Alert
         var seen = new HashSet<Thing>();
         foreach (var map in Find.Maps)
         {
-            if (!map.IsPlayerHome || map.GetComponent<OptimalWorkMapComponent>() is not { } component ||
-                !component.EffectivePolicy.IsEnabled(AutomationCategory.FuelAndPower))
+            if (!map.IsPlayerHome || map.GetComponent<OptimalWorkMapComponent>() is not { } component)
                 continue;
 
-            foreach (var blocker in component.ActiveBlockerAlerts)
+            var policy = component.EffectivePolicy;
+            if (policy.IsEnabled(AutomationCategory.FuelAndPower))
+                AddBlockers(component.ActiveFuelAlerts);
+            if (policy.IsEnabled(AutomationCategory.FoodAndRecovery))
+                AddBlockers(component.ActiveFoodAlerts);
+
+            void AddBlockers(List<ColonyBlockerAlert> source)
             {
-                blockers.Add(blocker);
-                if (blocker.FocusThingId is int id &&
-                    component.ResolveDispatchTarget(new DispatchTargetKey(DispatchTargetKind.Thing, id, -1, -1)).Thing
-                        is Thing thing && seen.Add(thing))
-                    culprits.Add(thing);
+                foreach (var blocker in source)
+                {
+                    blockers.Add(blocker);
+                    if (blocker.FocusThingId is int id &&
+                        component.ResolveDispatchTarget(new DispatchTargetKey(DispatchTargetKind.Thing, id, -1, -1)).Thing
+                            is Thing thing && seen.Add(thing))
+                        culprits.Add(thing);
+                }
             }
         }
 

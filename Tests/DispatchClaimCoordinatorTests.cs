@@ -192,6 +192,29 @@ internal static class DispatchClaimCoordinatorTests
             "An urgent medical claim does not authorize interruption of player-forced work.");
     }
 
+    public static void BleedingEmergencySupersedesOnlyUndispatchedFoodClaim()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var cook = Order("cook", pawn: 1) with
+        {
+            Category = AutomationCategory.FoodAndRecovery,
+            Target = new(DispatchTargetKind.Thing, 20, 0, 0)
+        };
+        var emergency = Order("medical", pawn: 1);
+        Require(claims.TryCreateClaim(cook, true, 100) &&
+            !claims.TryCreateClaim(emergency with { Urgency = DispatchUrgency.High }, true, 101) &&
+            claims.TryCreateClaim(emergency, true, 102), "Only critical triage can supersede pending cooking.");
+        Require(claims.TryCreateClaim(cook with { PawnId = 2 }, true, 102),
+            "Displacing the cook should release the stove without snoozing it.");
+
+        claims.Clear();
+        Require(claims.TryCreateClaim(cook, true, 100) && claims.MarkDispatched(cook.OrderId, 42, 101),
+            "The cooking claim should track its active job.");
+        claims.PruneExpired(251);
+        Require(!claims.TryCreateClaim(emergency with { ExpiresTick = 300 }, true, 251),
+            "A dispatched food job retains its pawn even after its proposal expiry.");
+    }
+
     private static bool CanInterrupt(InterruptEvaluationInput input) =>
         EmergencyInterruptPolicy.CanInterrupt(input, replacementReady: true);
 

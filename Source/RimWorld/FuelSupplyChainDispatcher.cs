@@ -36,7 +36,7 @@ internal static class FuelSupplyChainDispatcher
     internal static void EvaluateAndQueue(
         Map map, OptimalWorkMapComponent component, FuelPowerForecast forecast, AutomationMode mode, int tick)
     {
-        var alerts = component.ActiveBlockerAlerts;
+        var alerts = component.ActiveFuelAlerts;
         alerts.Clear();
         var consumers = forecast.Consumers.ToDictionary(static p => p.ThingId);
 
@@ -457,7 +457,7 @@ internal static class FuelSupplyChainDispatcher
 
                             staffed.Add(bill);
                             chosen.Clear();
-                            if (BillIngredientSearch.Value?.Invoke(bill, pawn, table, chosen, null) != true)
+                            if (!TryFindBillIngredients(bill, pawn, table, chosen))
                                 continue;
 
                             // Vanilla can select this bill first. A later bill cannot inherit its worker or inputs.
@@ -521,7 +521,7 @@ internal static class FuelSupplyChainDispatcher
                 continue;
 
             chosen.Clear();
-            if (BillIngredientSearch.Value?.Invoke(bill, pawn, table, chosen, null) != true)
+            if (!TryFindBillIngredients(bill, pawn, table, chosen))
                 continue;
 
             if (bill.GetUniqueLoadID() != billId || Output(bill.recipe, fuel) <= 0 ||
@@ -667,14 +667,17 @@ internal static class FuelSupplyChainDispatcher
         return Math.Max(0, stock - reserve);
     }
 
-    private static bool CanRunBill(Pawn pawn, Bill bill, WorkGiver_DoBill scanner, int tick) =>
+    internal static bool TryFindBillIngredients(Bill bill, Pawn pawn, Thing table, List<ThingCount> chosen) =>
+        BillIngredientSearch.Value?.Invoke(bill, pawn, table, chosen, null) == true;
+
+    internal static bool CanRunBill(Pawn pawn, Bill bill, WorkGiver_DoBill scanner, int tick) =>
         (bill.recipe.requiredGiverWorkType is not { } workType || workType == scanner.def.workType) &&
         bill.nextTickToSearchForIngredients <= tick && CanStartProductionBill(pawn, bill);
 
     private static bool HasPower(Building_WorkTable table) =>
         table.GetComp<CompPowerTrader>() is not { PowerOn: false };
 
-    private static bool HasEligibleBill(Bill bill) =>
+    internal static bool HasEligibleBill(Bill bill) =>
         bill is Bill_Production && bill.recipe.AvailableNow && BaselinePriorityCollector.HasBillDemand(bill);
 
     private static bool CanStartProductionBill(Pawn pawn, Bill bill)
