@@ -84,6 +84,14 @@ internal static class SkillRoutingAdapter
 
     internal static bool ShouldDeferBill(Pawn pawn, Bill bill, Thing giver, WorkGiver_DoBill scanner)
     {
+        if (bill is Bill_Medical { GiverPawn: { } patient } medicalBill &&
+            giver.Map?.GetComponent<OptimalWorkMapComponent>() is { } mapComponent &&
+            mapComponent.PrisonerTraining.IsManagedBill(bill.GetUniqueLoadID(), patient.thingIDNumber) &&
+            !PrisonerMedicalTrainingDispatcher.CanStartManagedBill(medicalBill, patient, mapComponent))
+        {
+            return true;
+        }
+
         if (GetAutoComponent(giver, pawn) is not { } component ||
             bill.recipe.workSkill is not { } skill || bill.PawnRestriction is not null ||
             bill is Bill_Autonomous || bill is Bill_ProductionWithUft { BoundUft: not null } ||
@@ -142,9 +150,10 @@ internal static class SkillRoutingAdapter
         }
 
         return ShouldDefer(pawn, giver, component, scanner, $"bill:{billLoadId}",
-            skill, ClassifyBill(bill, giver.Map), recipe.workSkillLearnFactor > 0f, skillRange.min, skillRange.max,
+            skill, ClassifyBill(bill, component.map), recipe.workSkillLearnFactor > 0f, skillRange.min, skillRange.max,
             recipe.IsSurgery ? StatDefOf.MedicalSurgerySuccessChance : null, CanStartBill,
-            allowLowStakesRouting: bill is not Bill_Medical { GiverPawn.IsPrisoner: true });
+            allowLowStakesRouting: bill is not Bill_Medical { GiverPawn: { IsPrisoner: true } prisoner } ||
+                component.PrisonerTraining.IsOptedIn(prisoner.thingIDNumber));
     }
 
     internal static bool ShouldDeferTend(Pawn pawn, Pawn patient, WorkGiver_Tend scanner, bool forced)

@@ -8,6 +8,12 @@ internal static class Program
     {
         (string Name, Action Run)[] tests =
         [
+            (nameof(PrisonerMedicalTrainingTests.PracticeRequiresOptInAndQueuesOnlyOneOperation), PrisonerMedicalTrainingTests.PracticeRequiresOptInAndQueuesOnlyOneOperation),
+            (nameof(PrisonerMedicalTrainingTests.PracticeRequiresOperationSpecificReserves), PrisonerMedicalTrainingTests.PracticeRequiresOperationSpecificReserves),
+            (nameof(PrisonerMedicalTrainingTests.StopConditionsCancelOnlyUnstartedManagedBills), PrisonerMedicalTrainingTests.StopConditionsCancelOnlyUnstartedManagedBills),
+            (nameof(PrisonerMedicalTrainingTests.PatientMustRecoverBeforePracticeResumes), PrisonerMedicalTrainingTests.PatientMustRecoverBeforePracticeResumes),
+            (nameof(PrisonerMedicalTrainingTests.SavedOptInControlsApprenticeRoutingAndKeepsScarceOrganWithSpecialist), PrisonerMedicalTrainingTests.SavedOptInControlsApprenticeRoutingAndKeepsScarceOrganWithSpecialist),
+            (nameof(PrisonerMedicalTrainingTests.StoreRoundTripsOptInAndBillOwnershipIndependently), PrisonerMedicalTrainingTests.StoreRoundTripsOptInAndBillOwnershipIndependently),
             (nameof(SkillRoutingTests.QualityFurnitureAndScarceOrganHarvestClassifyAsHighStakes), SkillRoutingTests.QualityFurnitureAndScarceOrganHarvestClassifyAsHighStakes),
             (nameof(SkillRoutingTests.CheapWallsAndDeconstructionClassifyAsLowStakes), SkillRoutingTests.CheapWallsAndDeconstructionClassifyAsLowStakes),
             (nameof(SkillRoutingTests.HighStakesRoutesToBestSpecialistWhileLowStakesRoutesToPassionateApprentice), SkillRoutingTests.HighStakesRoutesToBestSpecialistWhileLowStakesRoutesToPassionateApprentice),

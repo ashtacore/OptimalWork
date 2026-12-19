@@ -28,6 +28,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
     public WorkTraceBuffer TraceBuffer { get; } = new(64);
     public PriorityLockStore PriorityLocks { get; } = new();
+    public PrisonerTrainingStore PrisonerTraining { get; } = new();
     public List<WorkPriorityProposal> PendingBaselineProposals { get; } = new();
     public DispatchClaimCoordinator Claims { get; } = new();
     public AntiBypassGuard SkillGuards { get; } = new();
@@ -151,6 +152,9 @@ public sealed class OptimalWorkMapComponent : MapComponent
             if (forecastDue)
                 FoodSupplyChainDispatcher.EvaluateAndQueue(map, this, food, tick);
         }
+
+        if (forecastDue)
+            PrisonerMedicalTrainingDispatcher.EvaluateAndApply(map, this, tick);
     }
 
     public override void MapComponentOnGUI() => statusPanel.Draw(map, this);
@@ -391,10 +395,19 @@ public sealed class OptimalWorkMapComponent : MapComponent
         {
             List<int>? lockedPawns = Scribe.mode == LoadSaveMode.Saving ? PriorityLocks.ExportLockedPawns() : null;
             List<string>? lockedCells = Scribe.mode == LoadSaveMode.Saving ? PriorityLocks.ExportLockedCells() : null;
+            List<int>? optedInPrisoners = Scribe.mode == LoadSaveMode.Saving
+                ? PrisonerTraining.ExportOptedInPrisoners() : null;
+            List<string>? managedTrainingBills = Scribe.mode == LoadSaveMode.Saving
+                ? PrisonerTraining.ExportManagedBills() : null;
             Scribe_Collections.Look(ref lockedPawns, "lockedPawns", LookMode.Value);
             Scribe_Collections.Look(ref lockedCells, "lockedCells", LookMode.Value);
+            Scribe_Collections.Look(ref optedInPrisoners, "medicalTrainingPrisoners", LookMode.Value);
+            Scribe_Collections.Look(ref managedTrainingBills, "medicalTrainingBills", LookMode.Value);
             if (Scribe.mode == LoadSaveMode.LoadingVars)
+            {
                 PriorityLocks.Import(lockedPawns, lockedCells);
+                PrisonerTraining.Import(optedInPrisoners, managedTrainingBills);
+            }
         }
 
         if (Scribe.mode == LoadSaveMode.PostLoadInit)

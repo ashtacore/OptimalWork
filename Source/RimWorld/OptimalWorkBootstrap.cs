@@ -58,6 +58,15 @@ public static class OptimalWorkBootstrap
 
         try
         {
+            ApplyPrisonerTrainingGizmoPatch();
+        }
+        catch (Exception exception)
+        {
+            Log.Warning($"[OptimalWork] Medical training gizmos could not be initialized: {exception}");
+        }
+
+        try
+        {
             ApplySkillRoutingPatches();
         }
         catch (Exception exception)
@@ -142,6 +151,19 @@ public static class OptimalWorkBootstrap
 
         new Harmony(HarmonyId + ".criticalload").Patch(target,
             postfix: new HarmonyMethod(typeof(CriticalLoadGizmoPatch), nameof(CriticalLoadGizmoPatch.Postfix)));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ApplyPrisonerTrainingGizmoPatch()
+    {
+        RequireHarmony3();
+
+        var target = AccessTools.Method(typeof(Pawn), nameof(Pawn.GetGizmos), Type.EmptyTypes);
+        if (target is null || target.DeclaringType != typeof(Pawn) || target.ReturnType != typeof(IEnumerable<Gizmo>))
+            throw new MissingMethodException("Expected Pawn.GetGizmos() returning IEnumerable<Gizmo>.");
+
+        new Harmony(HarmonyId + ".prisonertraining").Patch(target,
+            postfix: new HarmonyMethod(typeof(PrisonerTrainingGizmoPatch), nameof(PrisonerTrainingGizmoPatch.Postfix)));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

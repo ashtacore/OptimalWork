@@ -34,6 +34,7 @@ public sealed class OptimalWorkMod : Mod
         SkillTargetResolver.ResolveBackupSkillTarget(workTypeDefName, settings.BackupSkillTarget,
             settings.WorkTypeBackupSkillTargets);
     internal int DesiredBackupCount => Math.Clamp(settings.DesiredBackupCount, 1, 4);
+    internal bool AllowAutoPrisonerTrainingBills => settings.AllowAutoPrisonerTrainingBills;
     internal bool ShowStatusPanel => settings.ShowStatusPanel;
 
     internal AutomationMode? GetEffectiveMode(AutomationMode globalMode, AutomationCategory category) =>
