@@ -23,25 +23,25 @@ public static class OptimalWorkBootstrap
         {
             ApplyHarmonyPatches();
             HarmonyReady = true;
-            StatusMessage = "Harmony 3 active. Work selection tracing is available.";
+            StatusMessage = "Harmony 3 active. Work dispatch and selection tracing are available.";
         }
         catch (Exception exception)
         {
-            StatusMessage = "Harmony work tracing unavailable. See the RimWorld log for details.";
-            Log.Warning($"[OptimalWork] Work selection tracing could not be initialized: {exception}");
+            StatusMessage = "Work dispatch and tracing unavailable. See the RimWorld log for details.";
+            Log.Warning($"[OptimalWork] Work dispatch and selection tracing could not be initialized: {exception}");
         }
 
         try
         {
             ApplyWorkTabPatches();
             StatusMessage = HarmonyReady
-                ? "Harmony 3 active. Work selection tracing and Work tab controls are available."
-                : "Work tab controls are available. Work selection tracing is unavailable.";
+                ? "Harmony 3 active. Work dispatch, selection tracing, and Work tab controls are available."
+                : "Work tab controls are available. Work dispatch and tracing are unavailable.";
         }
         catch (Exception exception)
         {
             if (HarmonyReady)
-                StatusMessage = "Work selection tracing is available. Work tab controls are unavailable.";
+                StatusMessage = "Work dispatch and selection tracing are available. Work tab controls are unavailable.";
             Log.Warning($"[OptimalWork] Work tab controls could not be initialized: {exception}");
         }
     }
@@ -55,12 +55,14 @@ public static class OptimalWorkBootstrap
             typeof(JobGiver_Work),
             nameof(JobGiver_Work.TryIssueJobPackage),
             new[] { typeof(Pawn), typeof(JobIssueParams) });
-        if (target is null || target.ReturnType != typeof(ThinkResult))
+        if (target is null || target.DeclaringType != typeof(JobGiver_Work) || target.ReturnType != typeof(ThinkResult))
             throw new MissingMethodException("Expected JobGiver_Work.TryIssueJobPackage(Pawn, JobIssueParams) returning ThinkResult.");
 
         var postfix = AccessTools.Method(typeof(WorkSelectionTracePatch), nameof(WorkSelectionTracePatch.Postfix))
             ?? throw new MissingMethodException(nameof(WorkSelectionTracePatch.Postfix));
-        new Harmony(HarmonyId).Patch(target, postfix: new HarmonyMethod(postfix));
+        var prefix = AccessTools.Method(typeof(WorkDispatchHook), nameof(WorkDispatchHook.Prefix))
+            ?? throw new MissingMethodException(nameof(WorkDispatchHook.Prefix));
+        new Harmony(HarmonyId).Patch(target, prefix: new HarmonyMethod(prefix), postfix: new HarmonyMethod(postfix));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

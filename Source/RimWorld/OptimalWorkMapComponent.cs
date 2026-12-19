@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using OptimalWork.Core;
 using RimWorld;
 using Verse;
+using Verse.AI;
 
 namespace OptimalWork.RimWorld;
 
@@ -9,9 +10,13 @@ public sealed class OptimalWorkMapComponent : MapComponent
 {
     public const int UrgentIntervalTicks = 120;
     public const int ForecastIntervalTicks = 600;
+    private const int EmergencyInterruptCooldownTicks = 2500;
 
     private CategoryModeOverride modeOverride;
     private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
+    private readonly DispatchStatusPanel statusPanel = new();
+    private readonly Dictionary<int, Thing> dispatchThingsById = new();
+    private int? dispatchThingsState;
 
     public OptimalWorkMapComponent(Map map) : base(map)
     {
@@ -20,6 +25,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public WorkTraceBuffer TraceBuffer { get; } = new(64);
     public PriorityLockStore PriorityLocks { get; } = new();
     public List<WorkPriorityProposal> PendingBaselineProposals { get; } = new();
+    public DispatchClaimCoordinator Claims { get; } = new();
 
     public CategoryModeOverride ModeOverride
     {
@@ -55,12 +61,114 @@ public sealed class OptimalWorkMapComponent : MapComponent
     {
         int tick = Find.TickManager.TicksGame;
         if (LastUrgentEvaluationTick is not int urgentTick || tick - urgentTick >= UrgentIntervalTicks)
+        {
             LastUrgentEvaluationTick = tick;
+            if (dispatchThingsState is int state &&
+                state != map.listerThings.StateHashOfGroup(ThingRequestGroup.Everything))
+            {
+                dispatchThingsById.Clear();
+                dispatchThingsState = null;
+            }
+            EvaluateDispatchClaims(tick);
+        }
 
         if (LastForecastEvaluationTick is not int forecastTick || tick - forecastTick >= ForecastIntervalTicks)
         {
             LastForecastEvaluationTick = tick;
             EvaluateBaselinePriorities(tick);
+        }
+    }
+
+    public override void MapComponentOnGUI() => statusPanel.Draw(map, this);
+
+    internal Pawn? FindDispatchPawn(int pawnId)
+    {
+        foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+            if (pawn.thingIDNumber == pawnId)
+                return pawn;
+
+        return null;
+    }
+
+    internal LocalTargetInfo ResolveDispatchTarget(DispatchTargetKey target)
+    {
+        var cell = new IntVec3(target.CellX, 0, target.CellZ);
+        if (target.Kind == DispatchTargetKind.Cell)
+            return cell.InBounds(map) ? cell : LocalTargetInfo.Invalid;
+        if (target.Kind != DispatchTargetKind.Thing)
+            return LocalTargetInfo.Invalid;
+
+        if (cell.InBounds(map))
+            foreach (var thing in map.thingGrid.ThingsAt(cell))
+                if (Matches(thing))
+                    return thing;
+
+        if (dispatchThingsById.TryGetValue(target.ThingId, out var cached) && Matches(cached))
+            return cached;
+
+        // Movement doesn't change Thing identity. Refresh misses on lister membership changes.
+        var lister = map.listerThings;
+        int state = lister.StateHashOfGroup(ThingRequestGroup.Everything);
+        if (dispatchThingsState != state)
+        {
+            dispatchThingsById.Clear();
+            foreach (var thing in lister.AllThings)
+                dispatchThingsById[thing.thingIDNumber] = thing;
+            dispatchThingsState = state;
+        }
+
+        return dispatchThingsById.TryGetValue(target.ThingId, out var found) && Matches(found)
+            ? found
+            : LocalTargetInfo.Invalid;
+
+        bool Matches(Thing thing) => thing.Spawned && thing.Map == map && thing.thingIDNumber == target.ThingId;
+    }
+
+    private void EvaluateDispatchClaims(int tick)
+    {
+        Claims.PruneExpired(tick);
+        var claims = Claims.GetActiveClaims();
+        if (claims.Count == 0)
+            return;
+
+        var policy = EffectivePolicy;
+        bool interruptsEnabled = OptimalWorkBootstrap.HarmonyReady &&
+            LoadedModManager.GetMod<OptimalWorkMod>()?.AllowEmergencyInterrupts == true;
+        foreach (var claim in claims)
+        {
+            var order = claim.Order;
+            var pawn = FindDispatchPawn(order.PawnId);
+            if (pawn is null || pawn.Drafted || pawn.Dead || !pawn.Spawned || pawn.Map != map ||
+                pawn.CurJob?.playerForced == true || pawn.jobs.jobQueue.Count > 0 ||
+                pawn.mindState.priorityWork.IsPrioritized ||
+                (claim.Dispatched && pawn.CurJob?.loadID != claim.ActiveJobId))
+            {
+                Claims.ReleasePawnClaims(order.PawnId, tick);
+                continue;
+            }
+
+            if (!claim.Accepted || claim.Dispatched)
+                continue;
+
+            var scanner = WorkDispatchHook.GetScannerInPass(pawn, Claims, claim, order.AllowEmergencyPass, tick);
+            if (scanner is null || !interruptsEnabled ||
+                order.Urgency < DispatchUrgency.Critical || !claim.CanExecute(policy) ||
+                !WorkDispatchHook.CanSelectWork(pawn))
+            {
+                continue;
+            }
+
+            var input = JobInterruptGuard.Evaluate(pawn, order, interruptsEnabled, tick,
+                Claims.GetLastInterruptTick(order.PawnId), EmergencyInterruptCooldownTicks);
+            if (!EmergencyInterruptPolicy.CanConsiderInterrupt(input))
+                continue;
+
+            bool replacementReady = WorkDispatchHook.HasReadyReplacement(pawn, this, order, scanner);
+            if (!EmergencyInterruptPolicy.CanInterrupt(input, replacementReady))
+                continue;
+
+            Claims.RecordInterrupt(order.PawnId, tick);
+            pawn.jobs.EndCurrentJob(JobCondition.InterruptForced);
         }
     }
 
@@ -128,6 +236,9 @@ public sealed class OptimalWorkMapComponent : MapComponent
         if (Scribe.mode == LoadSaveMode.PostLoadInit)
         {
             TraceBuffer.Clear();
+            Claims.Clear();
+            dispatchThingsById.Clear();
+            dispatchThingsState = null;
             PendingBaselineProposals.Clear();
             _baselineChangeTicks.Clear();
             LastUrgentEvaluationTick = null;

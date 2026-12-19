@@ -1,0 +1,163 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+
+namespace OptimalWork.Core;
+
+public sealed class DispatchClaimCoordinator
+{
+    private readonly Dictionary<string, ActiveDispatchClaim> claims = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, ActiveDispatchClaim> byPawn = new();
+    private readonly Dictionary<DispatchTargetKey, ActiveDispatchClaim> byTarget = new();
+    private readonly Dictionary<DispatchTargetKey, long> snoozedUntil = new();
+    private readonly Dictionary<int, int> lastInterrupts = new();
+
+    public bool TryCreateClaim(DispatchOrder order, bool autoAccepted, int currentTick)
+    {
+        PruneExpired(currentTick);
+        var target = TargetIdentity(order.Target);
+        if (order.ExpiresTick <= currentTick || claims.ContainsKey(order.OrderId) ||
+            byPawn.ContainsKey(order.PawnId) || byTarget.ContainsKey(target) ||
+            IsTargetSnoozed(target, currentTick))
+        {
+            return false;
+        }
+
+        var claim = new ActiveDispatchClaim(order, autoAccepted, currentTick);
+        claims.Add(order.OrderId, claim);
+        byPawn.Add(order.PawnId, claim);
+        byTarget.Add(target, claim);
+        return true;
+    }
+
+    public bool AcceptClaim(string orderId, int currentTick)
+    {
+        if (!TryGetLiveClaim(orderId, currentTick, out var claim) || claim.Accepted)
+            return false;
+
+        claim.Accepted = true;
+        claim.LastUpdatedTick = currentTick;
+        return true;
+    }
+
+    public bool MarkDispatched(string orderId, int jobId, int currentTick)
+    {
+        if (!TryGetLiveClaim(orderId, currentTick, out var claim) || !claim.Accepted || claim.Dispatched)
+            return false;
+
+        claim.ActiveJobId = jobId;
+        claim.LastUpdatedTick = currentTick;
+        return true;
+    }
+
+    public bool ReleaseClaim(string orderId, bool snoozeTarget, int currentTick, int snoozeTicks = 2500)
+    {
+        if (!claims.TryGetValue(orderId, out var claim))
+            return false;
+
+        Remove(claim);
+        if (snoozeTarget && snoozeTicks > 0 && claim.Order.ExpiresTick > currentTick)
+            snoozedUntil[TargetIdentity(claim.Order.Target)] = (long)currentTick + snoozeTicks;
+
+        return true;
+    }
+
+    public void ReleasePawnClaims(int pawnId, int currentTick)
+    {
+        if (byPawn.TryGetValue(pawnId, out var claim))
+            ReleaseClaim(claim.Order.OrderId, false, currentTick);
+    }
+
+    public void PruneExpired(int currentTick)
+    {
+        // Dictionary removals do not invalidate its enumerator on the supported runtime.
+        foreach (var claim in claims.Values)
+            if (claim.Order.ExpiresTick <= currentTick)
+                Remove(claim);
+
+        foreach (var (target, until) in snoozedUntil)
+            if (until <= currentTick)
+                snoozedUntil.Remove(target);
+    }
+
+    public ActiveDispatchClaim? GetReadyClaimForPawn(int pawnId, bool isEmergencyPass, int currentTick) =>
+        byPawn.TryGetValue(pawnId, out var claim) && claim.Accepted && !claim.Dispatched &&
+        claim.Order.ExpiresTick > currentTick && claim.Order.AllowEmergencyPass == isEmergencyPass
+            ? claim
+            : null;
+
+    public bool ValidatePassMembership(ActiveDispatchClaim claim, bool isWorkGiverInPass, int currentTick)
+    {
+        if (!TryGetLiveClaim(claim.Order.OrderId, currentTick, out var liveClaim) ||
+            !ReferenceEquals(liveClaim, claim))
+        {
+            return false;
+        }
+
+        if (isWorkGiverInPass)
+            return true;
+
+        ReleaseClaim(claim.Order.OrderId, false, currentTick);
+        return false;
+    }
+
+    public bool IsTargetClaimedByOther(DispatchTargetKey target, int pawnId, int currentTick) =>
+        byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
+        claim.Order.PawnId != pawnId && claim.Order.ExpiresTick > currentTick;
+
+    public bool IsTargetSnoozed(DispatchTargetKey target, int currentTick) =>
+        snoozedUntil.TryGetValue(TargetIdentity(target), out var until) && until > currentTick;
+
+    public void RecordInterrupt(int pawnId, int currentTick) => lastInterrupts[pawnId] = currentTick;
+
+    public int GetLastInterruptTick(int pawnId) =>
+        lastInterrupts.TryGetValue(pawnId, out int tick) ? tick : -1;
+
+    public IReadOnlyList<ActiveDispatchClaim> GetActiveClaims() =>
+        claims.Count == 0 ? Array.Empty<ActiveDispatchClaim>() : new List<ActiveDispatchClaim>(claims.Values);
+
+    public void Clear()
+    {
+        claims.Clear();
+        byPawn.Clear();
+        byTarget.Clear();
+        snoozedUntil.Clear();
+        lastInterrupts.Clear();
+    }
+
+    private bool TryGetLiveClaim(string orderId, int currentTick, [NotNullWhen(true)] out ActiveDispatchClaim? claim) =>
+        claims.TryGetValue(orderId, out claim) && claim.Order.ExpiresTick > currentTick;
+
+    private void Remove(ActiveDispatchClaim claim)
+    {
+        claims.Remove(claim.Order.OrderId);
+        byPawn.Remove(claim.Order.PawnId);
+        byTarget.Remove(TargetIdentity(claim.Order.Target));
+    }
+
+    // A moving thing keeps its identity when the order's location hint changes.
+    private static DispatchTargetKey TargetIdentity(DispatchTargetKey target) => target.Kind switch
+    {
+        DispatchTargetKind.Thing => target with { CellX = 0, CellZ = 0 },
+        DispatchTargetKind.Cell => target with { ThingId = 0 },
+        _ => target
+    };
+}
+
+public static class EmergencyInterruptPolicy
+{
+    public static bool CanManuallyStop(int claimedJobId, int? currentJobId, JobStopProtection protection) =>
+        currentJobId == claimedJobId && CanStop(protection);
+
+    public static bool CanInterrupt(InterruptEvaluationInput input, bool replacementReady) =>
+        replacementReady && CanConsiderInterrupt(input);
+
+    internal static bool CanConsiderInterrupt(InterruptEvaluationInput input) =>
+        input.InterruptsEnabled && input.OrderUrgency >= DispatchUrgency.Critical &&
+        CanStop(input.Protection) && !input.HasCriticalNeed && input.IsResumableJob &&
+        (input.LastInterruptTick < 0 || (long)input.CurrentTick - input.LastInterruptTick >= input.CooldownTicks);
+
+    private static bool CanStop(JobStopProtection protection) =>
+        !protection.IsDrafted && !protection.IsInMentalState && !protection.IsPlayerForcedJob &&
+        !protection.HasQueuedJobs && !protection.IsProtectedJob;
+}
