@@ -17,16 +17,44 @@ public sealed class DispatchClaimCoordinator
         PruneExpired(currentTick);
         var target = TargetIdentity(order.Target);
         if (order.ExpiresTick <= currentTick || claims.ContainsKey(order.OrderId) ||
-            byPawn.ContainsKey(order.PawnId) || byTarget.ContainsKey(target) ||
+            byTarget.ContainsKey(target) ||
             IsTargetSnoozed(target, currentTick))
         {
             return false;
+        }
+
+        if (byPawn.TryGetValue(order.PawnId, out var previous))
+        {
+            if (order.Category != AutomationCategory.MedicalTriage ||
+                order.Urgency < DispatchUrgency.Critical || !CanYieldToMedicalTriage(previous))
+                return false;
+
+            Remove(previous);
         }
 
         var claim = new ActiveDispatchClaim(order, autoAccepted, currentTick);
         claims.Add(order.OrderId, claim);
         byPawn.Add(order.PawnId, claim);
         byTarget.Add(target, claim);
+        return true;
+    }
+
+    internal static bool CanYieldToMedicalTriage(ActiveDispatchClaim claim) =>
+        !claim.Dispatched && claim.Order.Category == AutomationCategory.FuelAndPower;
+
+    internal bool RefreshFuelClaim(ActiveDispatchClaim claim, DispatchOrder replacement, int tick)
+    {
+        if (!TryGetLiveClaim(claim.Order.OrderId, tick, out var current) || !ReferenceEquals(claim, current) ||
+            !CanYieldToMedicalTriage(claim) || replacement.Category != AutomationCategory.FuelAndPower ||
+            claim.Order.PawnId != replacement.PawnId || claim.Order.Target != replacement.Target ||
+            claim.Order.FuelConsumerThingId != replacement.FuelConsumerThingId ||
+            claim.Order.FuelDefName != replacement.FuelDefName || claim.Order.FuelBillLoadId != replacement.FuelBillLoadId)
+            return false;
+
+        claim.Order = replacement with
+        {
+            OrderId = claim.Order.OrderId, CreatedTick = claim.Order.CreatedTick, ExpiresTick = claim.Order.ExpiresTick
+        };
         return true;
     }
 
@@ -72,7 +100,7 @@ public sealed class DispatchClaimCoordinator
     {
         // Dictionary removals do not invalidate its enumerator on the supported runtime.
         foreach (var claim in claims.Values)
-            if (claim.Order.ExpiresTick <= currentTick)
+            if (claim.Order.ExpiresTick <= currentTick && !TracksActiveFuelJob(claim))
                 Remove(claim);
 
         foreach (var (target, until) in snoozedUntil)
@@ -106,7 +134,11 @@ public sealed class DispatchClaimCoordinator
 
     public bool IsTargetClaimedByOther(DispatchTargetKey target, int pawnId, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
-        claim.Order.PawnId != pawnId && claim.Order.ExpiresTick > currentTick;
+        claim.Order.PawnId != pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveFuelJob(claim));
+
+    // The map component releases fuel claims once their matching live job ends.
+    private static bool TracksActiveFuelJob(ActiveDispatchClaim claim) =>
+        claim.Dispatched && claim.Order.Category == AutomationCategory.FuelAndPower;
 
     public bool IsTargetSnoozed(DispatchTargetKey target, int currentTick) =>
         snoozedUntil.TryGetValue(TargetIdentity(target), out var until) && until > currentTick;

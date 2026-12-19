@@ -94,6 +94,29 @@ internal static class WorkDispatchHook
                     ? scanner.NonScanJob(pawn)
                     : scanner.JobOnThing(pawn, patient, forced: false);
             }
+            else if (order.Category == AutomationCategory.FuelAndPower)
+            {
+                if (target.Thing is not Thing fuelTarget ||
+                    !FuelSupplyChainDispatcher.IsCurrentFuelOrder(component, order) ||
+                    !IsEligibleTarget(pawn, target, scanner, checkShouldSkip: scanner is not WorkGiver_DoBill))
+                    return null;
+
+                bool ready = scanner switch
+                {
+                    WorkGiver_Refuel => FuelSupplyChainDispatcher.IsRefuelReady(pawn, fuelTarget, scanner) &&
+                        FuelSupplyChainDispatcher.MatchesRefillSource(pawn, fuelTarget, order),
+                    WorkGiver_PlantsCut => FuelSupplyChainDispatcher.CanCutTree(pawn, fuelTarget),
+                    WorkGiver_DoBill bills => FuelSupplyChainDispatcher.IsRefineryReady(pawn, fuelTarget, bills, order, component),
+                    _ => false
+                };
+                // PlantsCut and DoBill inherit HasJobOnThing, which itself calls JobOnThing.
+                job = ready ? scanner.JobOnThing(pawn, fuelTarget, forced: false) : null;
+                if (job is not null && !FuelSupplyChainDispatcher.MatchesFuelJob(job, order))
+                {
+                    JobMaker.ReturnToPool(job);
+                    return null;
+                }
+            }
             else if (!IsEligibleTarget(pawn, target, scanner))
                 return null;
             else if (target.Thing is Thing thing)
@@ -169,14 +192,17 @@ internal static class WorkDispatchHook
             rescuer.CanReserve(bed, maxPawns: bed.SleepingSlotsCount, stackCount: 0) ? bed : null;
     }
 
-    private static bool IsEligibleTarget(Pawn pawn, LocalTargetInfo target, WorkGiver_Scanner worker)
+    internal static bool IsEligibleTarget(
+        Pawn pawn, LocalTargetInfo target, WorkGiver_Scanner worker,
+        bool checkCandidateList = true, bool checkShouldSkip = true)
     {
         var giver = worker.def;
         if (giver.workType is not WorkTypeDef workType ||
             pawn.workSettings is not { EverWork: true, Initialized: true } settings ||
             pawn.WorkTypeIsDisabled(workType) || pawn.WorkTagIsDisabled(giver.workTags) ||
             settings.GetPriority(workType) <= 0 ||
-            worker.ShouldSkip(pawn, forced: false) || worker.MissingRequiredCapacity(pawn) is not null)
+            (checkShouldSkip && worker.ShouldSkip(pawn, forced: false)) ||
+            worker.MissingRequiredCapacity(pawn) is not null)
         {
             return false;
         }
@@ -193,6 +219,9 @@ internal static class WorkDispatchHook
                 return false;
 
             // Global work lists can encode designations and other scanner-specific constraints.
+            if (!checkCandidateList)
+                return true;
+
             var candidates = worker.PotentialWorkThingsGlobal(pawn);
             return candidates?.Contains(thing) ?? worker.PotentialWorkThingRequest.Accepts(thing);
         }

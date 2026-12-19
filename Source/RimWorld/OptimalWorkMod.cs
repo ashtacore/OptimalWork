@@ -23,8 +23,12 @@ public sealed class OptimalWorkMod : Mod
 
     internal AutomationMode GlobalMode => settings.GlobalMode;
     internal bool AllowEmergencyInterrupts => settings.AllowEmergencyInterrupts;
+    internal bool AllowAutoDesignateTrees => settings.AllowAutoDesignateTrees;
     internal int MaxEmergencyDoctors => settings.MaxEmergencyDoctors;
     internal bool ShowStatusPanel => settings.ShowStatusPanel;
+
+    internal AutomationMode? GetEffectiveMode(AutomationMode globalMode, AutomationCategory category) =>
+        settings.GetEffectiveMode(globalMode, category);
 
     internal AutomationPolicy GetPolicy(AutomationMode globalMode) => settings.ToPolicy(globalMode);
 

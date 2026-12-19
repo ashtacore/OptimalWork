@@ -36,6 +36,20 @@ internal static class DispatchClaimCoordinatorTests
             "Only the fallback order should be ready after expiry.");
     }
 
+    public static void ActiveFuelClaimSurvivesProposalExpiryUntilJobEnds()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var fuel = Order("refinery", pawn: 1, expires: 102) with { Category = AutomationCategory.FuelAndPower };
+        var fallback = fuel with { OrderId = "backup", PawnId = 2, ExpiresTick = 250 };
+        Require(claims.TryCreateClaim(fuel, true, 100) && claims.MarkDispatched(fuel.OrderId, 42, 101),
+            "The refinery should have an active dispatch before the original proposal expires.");
+        claims.PruneExpired(102);
+        Require(claims.IsTargetClaimedByOther(fuel.Target, 2, 102) && !claims.TryCreateClaim(fallback, true, 102),
+            "A running refinery job must keep its target after the proposal deadline.");
+        Require(claims.ReleaseClaim(fuel.OrderId, false, 103) && claims.TryCreateClaim(fallback, true, 103),
+            "After the job ends, a new worker can claim the refinery.");
+    }
+
     public static void SnoozedTargetBlocksImmediateReclaimUntilExpiry()
     {
         var claims = new DispatchClaimCoordinator();
@@ -146,6 +160,36 @@ internal static class DispatchClaimCoordinatorTests
             "The stale claim must no longer be selectable.");
         Require(claims.TryCreateClaim(Order("fallback", pawn: 2), true, 102),
             "A backup pawn can claim the patient immediately.");
+    }
+
+    public static void BleedingEmergencySupersedesUndispatchedFuelClaim()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var fuel = Order("fuel", pawn: 1) with
+        {
+            Category = AutomationCategory.FuelAndPower,
+            Target = new(DispatchTargetKind.Thing, 20, 0, 0)
+        };
+        Require(claims.TryCreateClaim(fuel, false, 100), "Fuel starts as an unaccepted recommendation.");
+        var doctor = new DoctorCandidateSnapshot(1, "Doctor", 1, true, true, false, false, false, false,
+            HasPendingFuelClaim: true);
+        var patient = new PatientTriageSnapshot(10, "Patient", 0, 0, 5000, true, false, false, false, false, true);
+        var edge = new DoctorPatientEdge(1, 10, true, 100, 0, 500);
+        var assignment = System.Linq.Enumerable.Single(MedicalTriagePlanner.Plan([patient], [doctor], [edge]));
+        var emergency = Order("medical", assignment.DoctorId) with { Urgency = assignment.Urgency };
+
+        Require(!claims.TryCreateClaim(emergency with { Urgency = DispatchUrgency.High }, true, 101),
+            "A routine-priority medical order cannot displace the fuel proposal.");
+        Require(claims.TryCreateClaim(emergency, true, 102), "The only doctor must be available for the bleeding emergency.");
+        Require(claims.TryCreateClaim(fuel with { PawnId = 2 }, false, 103),
+            "Superseding a fuel proposal must immediately release its target without snoozing.");
+
+        claims.Clear();
+        Require(claims.TryCreateClaim(fuel, true, 100) && claims.MarkDispatched(fuel.OrderId, 42, 101) &&
+            !claims.TryCreateClaim(emergency, true, 102),
+            "The coordinator must preserve active fuel jobs.");
+        Require(!CanInterrupt(InterruptInput() with { Protection = new JobStopProtection(false, false, true, false, false) }),
+            "An urgent medical claim does not authorize interruption of player-forced work.");
     }
 
     private static bool CanInterrupt(InterruptEvaluationInput input) =>

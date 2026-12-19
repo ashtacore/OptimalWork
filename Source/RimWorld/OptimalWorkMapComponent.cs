@@ -30,6 +30,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public PriorityLockStore PriorityLocks { get; } = new();
     public List<WorkPriorityProposal> PendingBaselineProposals { get; } = new();
     public DispatchClaimCoordinator Claims { get; } = new();
+    public List<ColonyBlockerAlert> ActiveBlockerAlerts { get; } = new();
 
     public CategoryModeOverride ModeOverride
     {
@@ -37,16 +38,25 @@ public sealed class OptimalWorkMapComponent : MapComponent
         set => modeOverride = value;
     }
 
-    public AutomationMode EffectiveGlobalMode => modeOverride switch
+    public AutomationMode EffectiveGlobalMode => ResolveGlobalMode(LoadedModManager.GetMod<OptimalWorkMod>());
+
+    private AutomationMode ResolveGlobalMode(OptimalWorkMod? mod) => modeOverride switch
     {
         CategoryModeOverride.Monitor => AutomationMode.Monitor,
         CategoryModeOverride.Recommend => AutomationMode.Recommend,
         CategoryModeOverride.Auto => AutomationMode.Auto,
-        _ => LoadedModManager.GetMod<OptimalWorkMod>()?.GlobalMode ?? AutomationMode.Monitor
+        _ => mod?.GlobalMode ?? AutomationMode.Monitor
     };
 
     public AutomationPolicy EffectivePolicy =>
         LoadedModManager.GetMod<OptimalWorkMod>()?.GetPolicy(EffectiveGlobalMode) ?? new(EffectiveGlobalMode);
+
+    internal AutomationMode? GetEffectiveMode(AutomationCategory category)
+    {
+        var mod = LoadedModManager.GetMod<OptimalWorkMod>();
+        var globalMode = ResolveGlobalMode(mod);
+        return mod is null ? globalMode : mod.GetEffectiveMode(globalMode, category);
+    }
 
     public void CycleMapMode()
     {
@@ -78,6 +88,9 @@ public sealed class OptimalWorkMapComponent : MapComponent
         bool forecastDue = LastForecastEvaluationTick is not int forecastTick ||
             tick - forecastTick >= ForecastIntervalTicks;
         bool urgentFuelDue = false;
+        var fuelMode = GetEffectiveMode(AutomationCategory.FuelAndPower);
+        if (fuelMode is null)
+            ActiveBlockerAlerts.Clear();
         if (LastUrgentEvaluationTick is not int urgentTick || tick - urgentTick >= UrgentIntervalTicks)
         {
             LastUrgentEvaluationTick = tick;
@@ -87,11 +100,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 dispatchThingsById.Clear();
                 dispatchThingsState = null;
             }
-            EvaluateDispatchClaims(tick);
+            EvaluateDispatchClaims(tick, fuelMode);
             ConsumeBedDeliveries();
             EvaluateMedicalTriage(tick);
-            urgentFuelDue = !forecastDue && (EffectivePolicy.IsEnabled(AutomationCategory.FuelAndPower) ||
-                LastFuelPowerForecast?.Consumers.Any(static projection => projection.IsCriticalThreat) == true);
+            urgentFuelDue = !forecastDue && fuelMode.HasValue &&
+                LastFuelPowerForecast?.Consumers.Any(static projection => projection.IsCriticalThreat) == true;
         }
 
         if (forecastDue)
@@ -101,7 +114,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
         }
 
         if (forecastDue || urgentFuelDue || LastFuelPowerForecast is null)
+        {
             LastFuelPowerForecast = fuelPowerCollector.Collect(map, this, tick);
+            if (fuelMode is AutomationMode mode)
+                FuelSupplyChainDispatcher.EvaluateAndQueue(map, this, LastFuelPowerForecast, mode, tick);
+        }
     }
 
     public override void MapComponentOnGUI() => statusPanel.Draw(map, this);
@@ -205,7 +222,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
         bool Matches(Thing thing) => thing.Spawned && thing.Map == map && thing.thingIDNumber == target.ThingId;
     }
 
-    private void EvaluateDispatchClaims(int tick)
+    private void EvaluateDispatchClaims(int tick, AutomationMode? fuelMode)
     {
         Claims.PruneExpired(tick);
         var claims = Claims.GetActiveClaims();
@@ -228,7 +245,17 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 continue;
             }
 
-            if (!claim.Accepted || claim.Dispatched)
+            if (!claim.Dispatched && order.Category == AutomationCategory.FuelAndPower &&
+                (fuelMode is not (AutomationMode.Recommend or AutomationMode.Auto) ||
+                 (claim.AutoAccepted && fuelMode != AutomationMode.Auto) ||
+                 WorkDispatchHook.FindScannerInPass(pawn, order.WorkGiverDefName, false) is null ||
+                 !FuelSupplyChainDispatcher.IsCurrentFuelOrder(this, order)))
+            {
+                Claims.ReleaseClaim(order.OrderId, false, tick);
+                continue;
+            }
+
+            if (!claim.Accepted || claim.Dispatched || order.Category == AutomationCategory.FuelAndPower)
                 continue;
 
             var scanner = WorkDispatchHook.GetScannerInPass(pawn, Claims, claim, order.AllowEmergencyPass, tick);
@@ -327,6 +354,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
         {
             TraceBuffer.Clear();
             Claims.Clear();
+            ActiveBlockerAlerts.Clear();
             dispatchThingsById.Clear();
             rescuePatients.Clear();
             dispatchThingsState = null;

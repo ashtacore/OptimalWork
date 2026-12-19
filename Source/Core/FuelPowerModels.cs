@@ -25,7 +25,8 @@ public sealed record FuelConsumerSnapshot(
     double RatedPowerOutputWatts,
     double LivePowerOutputWatts = 0,
     double FuelPerItem = 1.0,
-    bool IsBrokenDown = false);
+    bool IsBrokenDown = false,
+    int FullRefillItems = 0);
 
 public sealed record PowerNetSnapshot(
     int NetId,
@@ -52,9 +53,13 @@ public sealed record ConsumerFuelProjection(
     bool AutoRefuelBlocked,
     bool ReadyForRefuelNow,
     DispatchUrgency Urgency,
-    string Reason);
+    string Reason,
+    int FullRefillItems = 0);
 
 public sealed record FuelPowerForecast(
     IReadOnlyList<ConsumerFuelProjection> Consumers,
     IReadOnlyDictionary<string, int> TotalShortfallByFuel,
-    IReadOnlyDictionary<string, int> CriticalShortfallByFuel);
+    IReadOnlyDictionary<string, int> CriticalShortfallByFuel)
+{
+    internal IReadOnlyDictionary<string, int>? AvailableStock { get; init; }
+}

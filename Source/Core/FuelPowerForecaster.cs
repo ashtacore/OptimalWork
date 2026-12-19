@@ -24,6 +24,7 @@ public static class FuelPowerForecaster
         foreach (var stock in stocks)
             AddFuel(availableStock, stock.FuelDefName, Math.Max(0, stock.AvailableUnits));
 
+        var initialStock = new Dictionary<string, int>(availableStock, StringComparer.Ordinal);
         var lossesByNet = new Dictionary<int, List<GeneratorLoss>>();
         var forecasts = new List<ConsumerForecast>(consumers.Count);
         foreach (var consumer in consumers)
@@ -118,10 +119,10 @@ public static class FuelPowerForecaster
                 consumer.ThingId, consumer.Label, fuel, consumer.CellX, consumer.CellZ,
                 hours, forecast.DailyBurn, forecast.Deficit, allocated, uncovered, critical, !consumer.AutoRefuelEnabled,
                 consumer.AutoRefuelEnabled && consumer.CurrentFuel <= consumer.AutoRefuelThresholdFuel,
-                urgency, reason));
+                urgency, reason, consumer.FullRefillItems));
         }
 
-        return new FuelPowerForecast(projections, totalShortfall, criticalShortfall);
+        return new FuelPowerForecast(projections, totalShortfall, criticalShortfall) { AvailableStock = initialStock };
     }
 
     private static void FindPowerThreats(

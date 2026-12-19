@@ -31,6 +31,17 @@ public sealed class OptimalWorkSettings : ModSettings
         [AutomationCategory.SkillAndTraining] = SkillAndTraining
     });
 
+    internal AutomationMode? GetEffectiveMode(AutomationMode globalMode, AutomationCategory category) =>
+        AutomationPolicy.ResolveMode(globalMode, category switch
+        {
+            AutomationCategory.BaselinePriorities => BaselinePriorities,
+            AutomationCategory.MedicalTriage => MedicalTriage,
+            AutomationCategory.FuelAndPower => FuelAndPower,
+            AutomationCategory.FoodAndRecovery => FoodAndRecovery,
+            AutomationCategory.SkillAndTraining => SkillAndTraining,
+            _ => CategoryModeOverride.Inherit
+        });
+
     public override void ExposeData()
     {
         base.ExposeData();

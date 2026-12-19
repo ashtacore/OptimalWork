@@ -33,8 +33,10 @@ internal static class Program
             (nameof(BillDemandEvaluatorTests.PausedTargetDemandReturnsAtTheResumeThreshold), BillDemandEvaluatorTests.PausedTargetDemandReturnsAtTheResumeThreshold),
             (nameof(BillDemandEvaluatorTests.SharedCampfireDemandFollowsLiveRecipeRestrictions), BillDemandEvaluatorTests.SharedCampfireDemandFollowsLiveRecipeRestrictions),
             (nameof(BillDemandEvaluatorTests.UnrestrictedBillContributesToEachMatchingWorkType), BillDemandEvaluatorTests.UnrestrictedBillContributesToEachMatchingWorkType),
+            (nameof(DispatchClaimCoordinatorTests.BleedingEmergencySupersedesUndispatchedFuelClaim), DispatchClaimCoordinatorTests.BleedingEmergencySupersedesUndispatchedFuelClaim),
             (nameof(DispatchClaimCoordinatorTests.ClaimPreventsDuplicatePawnAssignmentToSameTarget), DispatchClaimCoordinatorTests.ClaimPreventsDuplicatePawnAssignmentToSameTarget),
             (nameof(DispatchClaimCoordinatorTests.ExpiredClaimReleasesTargetForFallbackPawn), DispatchClaimCoordinatorTests.ExpiredClaimReleasesTargetForFallbackPawn),
+            (nameof(DispatchClaimCoordinatorTests.ActiveFuelClaimSurvivesProposalExpiryUntilJobEnds), DispatchClaimCoordinatorTests.ActiveFuelClaimSurvivesProposalExpiryUntilJobEnds),
             (nameof(DispatchClaimCoordinatorTests.SnoozedTargetBlocksImmediateReclaimUntilExpiry), DispatchClaimCoordinatorTests.SnoozedTargetBlocksImmediateReclaimUntilExpiry),
             (nameof(DispatchClaimCoordinatorTests.EmergencyPassDoesNotDispatchOrdinaryClaim), DispatchClaimCoordinatorTests.EmergencyPassDoesNotDispatchOrdinaryClaim),
             (nameof(DispatchClaimCoordinatorTests.InterruptPolicyBlocksPlayerForcedDraftedQueuedAndCriticalNeeds), DispatchClaimCoordinatorTests.InterruptPolicyBlocksPlayerForcedDraftedQueuedAndCriticalNeeds),
@@ -65,7 +67,26 @@ internal static class Program
             (nameof(FuelPowerForecasterTests.FuelPerItemConvertsReserveDemandBeforeRounding), FuelPowerForecasterTests.FuelPerItemConvertsReserveDemandBeforeRounding),
             (nameof(FuelPowerForecasterTests.ExactHorizonFuelIsRoutineEvenWhenReadyToRefuel), FuelPowerForecasterTests.ExactHorizonFuelIsRoutineEvenWhenReadyToRefuel),
             (nameof(FuelPowerForecasterTests.SubHorizonFuelIsHighOnlyWhenStockCannotCoverTheDeficit), FuelPowerForecasterTests.SubHorizonFuelIsHighOnlyWhenStockCannotCoverTheDeficit),
-            (nameof(FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower), FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower)
+            (nameof(FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower), FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower),
+            (nameof(FuelSupplyChainPlannerTests.HighCampfireShortageDoesNotAutoDesignateTrees), FuelSupplyChainPlannerTests.HighCampfireShortageDoesNotAutoDesignateTrees),
+            (nameof(FuelSupplyChainPlannerTests.ZeroUsableWoodFallsThroughToTreesOrBlocker), FuelSupplyChainPlannerTests.ZeroUsableWoodFallsThroughToTreesOrBlocker),
+            (nameof(FuelSupplyChainPlannerTests.FullRefillDebitsSharedStockBeforeSecondGenerator), FuelSupplyChainPlannerTests.FullRefillDebitsSharedStockBeforeSecondGenerator),
+            (nameof(FuelSupplyChainPlannerTests.RefuelAndRefineriesShareWoodBudget), FuelSupplyChainPlannerTests.RefuelAndRefineriesShareWoodBudget),
+            (nameof(FuelSupplyChainPlannerTests.SplitStacksCoverRefillWithoutStartingTreeWork), FuelSupplyChainPlannerTests.SplitStacksCoverRefillWithoutStartingTreeWork),
+            (nameof(FuelSupplyChainPlannerTests.DisjointAllowedAreasRequireTreesOrBlocker), FuelSupplyChainPlannerTests.DisjointAllowedAreasRequireTreesOrBlocker),
+            (nameof(FuelSupplyChainPlannerTests.LostStackBlocksPreviouslyAffordableRefineryBill), FuelSupplyChainPlannerTests.LostStackBlocksPreviouslyAffordableRefineryBill),
+            (nameof(FuelSupplyChainPlannerTests.NextRefreshCreditsRunningBatchAndRefuel), FuelSupplyChainPlannerTests.NextRefreshCreditsRunningBatchAndRefuel),
+            (nameof(FuelSupplyChainPlannerTests.OrganicBillsRespectSharedColonistFoodReserve), FuelSupplyChainPlannerTests.OrganicBillsRespectSharedColonistFoodReserve),
+            (nameof(FuelSupplyChainPlannerTests.SurplusTreeYieldCoversNextConsumer), FuelSupplyChainPlannerTests.SurplusTreeYieldCoversNextConsumer),
+            (nameof(FuelSupplyChainPlannerTests.SurplusRefineryOutputCoversNextConsumer), FuelSupplyChainPlannerTests.SurplusRefineryOutputCoversNextConsumer),
+            (nameof(FuelSupplyChainPlannerTests.InaccessibleMarkedTreeDoesNotCoverShortage), FuelSupplyChainPlannerTests.InaccessibleMarkedTreeDoesNotCoverShortage),
+            (nameof(FuelSupplyChainPlannerTests.RefineryCannotBorrowWorkerOrIngredientsFromAnotherBill), FuelSupplyChainPlannerTests.RefineryCannotBorrowWorkerOrIngredientsFromAnotherBill),
+            (nameof(FuelSupplyChainPlannerTests.AvailableWoodSchedulesDirectRefuelWithoutCuttingTrees), FuelSupplyChainPlannerTests.AvailableWoodSchedulesDirectRefuelWithoutCuttingTrees),
+            (nameof(FuelSupplyChainPlannerTests.ShortfallCutsMinimalMarkedTreesNeededForHospitalGenerator), FuelSupplyChainPlannerTests.ShortfallCutsMinimalMarkedTreesNeededForHospitalGenerator),
+            (nameof(FuelSupplyChainPlannerTests.ZeroMarkedTreesEmitsBlockerAlertWithoutAutoDesignatingByDefault), FuelSupplyChainPlannerTests.ZeroMarkedTreesEmitsBlockerAlertWithoutAutoDesignatingByDefault),
+            (nameof(FuelSupplyChainPlannerTests.OptInAutoDesignateTreesSelectsOnlyMinimalMatureTrees), FuelSupplyChainPlannerTests.OptInAutoDesignateTreesSelectsOnlyMinimalMatureTrees),
+            (nameof(FuelSupplyChainPlannerTests.ChemfuelShortfallSchedulesRefineryBatchOrEmitsUnpoweredBlockerAlert), FuelSupplyChainPlannerTests.ChemfuelShortfallSchedulesRefineryBatchOrEmitsUnpoweredBlockerAlert),
+            (nameof(FuelSupplyChainPlannerTests.DisabledAutoRefuelEmitsWarningWithoutBypassingPlayerSetting), FuelSupplyChainPlannerTests.DisabledAutoRefuelEmitsWarningWithoutBypassingPlayerSetting)
         ];
 
         int failures = 0;

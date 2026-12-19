@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace OptimalWork.Core;
 
 public enum DispatchUrgency { Routine = 0, High = 1, Critical = 2, LifeOrDeath = 3 }
@@ -18,7 +20,15 @@ public sealed record DispatchOrder(
     string Reason,
     bool AllowEmergencyPass,
     int CreatedTick,
-    int ExpiresTick);
+    int ExpiresTick)
+{
+    internal string? FuelDefName { get; init; }
+    internal int FuelConsumerThingId { get; init; }
+    internal FuelChainActionKind? FuelActionKind { get; init; }
+    internal string? FuelBillLoadId { get; init; }
+    internal IReadOnlyList<RefineryIngredient>? FuelIngredients { get; init; }
+    internal FuelRefillSource? FuelRefillSource { get; init; }
+}
 
 public sealed class ActiveDispatchClaim
 {
@@ -30,7 +40,7 @@ public sealed class ActiveDispatchClaim
         LastUpdatedTick = currentTick;
     }
 
-    public DispatchOrder Order { get; }
+    public DispatchOrder Order { get; internal set; }
     public bool Accepted { get; internal set; }
     public bool Dispatched => ActiveJobId.HasValue;
     public int? ActiveJobId { get; internal set; }
