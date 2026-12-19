@@ -165,7 +165,7 @@ internal static class MedicalTriageCollector
     internal static bool IsBleedingPatient(Pawn pawn) =>
         pawn.Spawned && !pawn.Dead && (pawn.IsFreeColonist || pawn.IsPrisonerOfColony ||
             (pawn.RaceProps.Animal && pawn.Faction == Faction.OfPlayer)) &&
-        pawn.health?.hediffSet?.BleedRateTotal > 0.001f;
+        pawn.health?.hediffSet?.BleedRateTotal > MedicalTriagePlanner.MinBleedingRate;
 
     private static bool NeedsRescueFirst(Pawn pawn) => pawn.IsFreeColonist && pawn.Downed && !pawn.InBed();
 

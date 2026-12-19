@@ -12,7 +12,19 @@ internal static class SkillRoutingAdapter
     private const int MaxStartProbesPerEvaluation = 3;
 
     [ThreadStatic]
-    private static bool checkingTendCandidates;
+    private static bool skillRoutingSuppressed;
+
+    internal static SuppressionScope BeginSuppression()
+    {
+        var scope = new SuppressionScope(skillRoutingSuppressed);
+        skillRoutingSuppressed = true;
+        return scope;
+    }
+
+    internal readonly struct SuppressionScope(bool wasSuppressed) : IDisposable
+    {
+        public void Dispose() => skillRoutingSuppressed = wasSuppressed;
+    }
 
     internal delegate bool FindBillIngredients(Bill bill, Pawn pawn, Thing giver,
         List<ThingCount> chosen, List<IngredientCount> missing);
@@ -73,6 +85,8 @@ internal static class SkillRoutingAdapter
     internal static bool ShouldDeferBill(Pawn pawn, Bill bill, Thing giver, WorkGiver_DoBill scanner)
     {
         if (GetAutoComponent(giver, pawn) is not { } component ||
+            component.Claims.HasActiveClaimForPawnAndTarget(
+                pawn.thingIDNumber, new(DispatchTargetKind.Thing, giver.thingIDNumber, 0, 0), Find.TickManager.TicksGame) ||
             bill.recipe.workSkill is not { } skill || bill.PawnRestriction is not null ||
             bill is Bill_Autonomous || bill is Bill_ProductionWithUft { BoundUft: not null } ||
             bill.billStack?.billGiver is not { } billGiver || !billGiver.CurrentlyUsableForBills() ||
@@ -107,7 +121,7 @@ internal static class SkillRoutingAdapter
                     {
                         if (thing is null || !thing.Spawned || thing.Destroyed || thing.Map != giver.Map ||
                             thing.IsForbidden(candidate) ||
-                            !candidate.CanReserveAndReach(thing, PathEndMode.ClosestTouch, Danger.Deadly))
+                            !candidate.CanReserveAndReach(thing, PathEndMode.OnCell, Danger.Deadly))
                         {
                             return false;
                         }
@@ -130,7 +144,7 @@ internal static class SkillRoutingAdapter
 
     internal static bool ShouldDeferTend(Pawn pawn, Pawn patient, WorkGiver_Tend scanner, bool forced)
     {
-        if (checkingTendCandidates || forced || GetAutoComponent(patient, pawn) is not { } component)
+        if (forced || GetAutoComponent(patient, pawn) is not { } component)
             return false;
 
         var hediffSet = patient.health.hediffSet;
@@ -143,17 +157,10 @@ internal static class SkillRoutingAdapter
             return false;
         }
 
-        checkingTendCandidates = true;
-        try
-        {
-            return ShouldDefer(pawn, patient, component, scanner, $"tend:{patient.thingIDNumber}", SkillDefOf.Medicine,
-                TaskStakes.LowStakes, true, 0, 20, StatDefOf.MedicalTendQuality,
-                candidate => candidate != patient && scanner.HasJobOnThing(candidate, patient, false));
-        }
-        finally
-        {
-            checkingTendCandidates = false;
-        }
+        using var suppression = BeginSuppression();
+        return ShouldDefer(pawn, patient, component, scanner, $"tend:{patient.thingIDNumber}", SkillDefOf.Medicine,
+            TaskStakes.LowStakes, true, 0, 20, StatDefOf.MedicalTendQuality,
+            candidate => candidate != patient && scanner.HasJobOnThing(candidate, patient, false));
     }
 
     private static bool HasRiskyTendableCondition(Pawn patient)
@@ -172,6 +179,9 @@ internal static class SkillRoutingAdapter
 
     private static OptimalWorkMapComponent? GetAutoComponent(Thing target, Pawn pawn)
     {
+        if (skillRoutingSuppressed)
+            return null;
+
         var component = target.Map?.GetComponent<OptimalWorkMapComponent>();
         return component?.GetEffectiveMode(AutomationCategory.SkillAndTraining) == AutomationMode.Auto &&
             CanConsiderPawn(pawn) ? component : null;
@@ -189,8 +199,7 @@ internal static class SkillRoutingAdapter
         var retryTicks = component.SkillRoutingRetryTicks;
         int tick = Find.TickManager.TicksGame;
         var workType = scanner.def.workType;
-        bool IsAssigned(Pawn candidate) =>
-            candidate.workSettings?.WorkIsActive(workType) == true && scanner.MissingRequiredCapacity(candidate) is null;
+        bool IsAssigned(Pawn candidate) => WorkDispatchHook.IsAssignedToScanner(candidate, scanner, workType);
 
         bool CanTakeTask(Pawn candidate) =>
             candidate.Map == target.Map && CanConsiderPawn(candidate) &&
@@ -212,7 +221,7 @@ internal static class SkillRoutingAdapter
             return defer;
         }
 
-        if (guards.TryConsumePendingFallback(key) ||
+        if (guards.TryConsumePendingFallback(key, pawn.thingIDNumber, tick) ||
             (retryTicks.TryGetValue(key, out int retryTick) && tick < retryTick))
             return false;
 

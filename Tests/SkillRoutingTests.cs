@@ -86,6 +86,58 @@ internal static class SkillRoutingTests
             { PreferredPawnId: 2, IsApprenticeRoute: true }, "An opted-in low-stakes operation may train the apprentice.");
     }
 
+    internal static void AcceptedSupplyBillKeepsItsExpertWhileUnclaimedCookingTrains()
+    {
+        var task = new ManagedSkillTask("cook meals", "Cooking", TaskStakes.LowStakes, true, 0, 20, 8, 2);
+        SkillWorkerSnapshot[] workers =
+        [
+            new(1, "Expert cook", 15, PassionTier.None, 1.2, true, true, 1),
+            new(2, "Idle trainee", 5, PassionTier.Major, 0.6, true, true, 3)
+        ];
+        var stove = new DispatchTargetKey(DispatchTargetKind.Thing, 42, 0, 0);
+        var order = new DispatchOrder("supply-cooking", AutomationCategory.FoodAndRecovery, DispatchUrgency.Critical,
+            1, "Expert cook", "CookMeals", stove with { CellX = 5, CellZ = 6 }, "Stove", "Restore meal supply",
+            false, 100, 200);
+        var claims = new DispatchClaimCoordinator();
+        SkillRoutingDecision? RouteBill(int pawnId, DispatchTargetKey target, int tick) =>
+            claims.HasActiveClaimForPawnAndTarget(pawnId, target, tick)
+                ? null : SkillRoutingPlanner.SelectWorker(task, workers, tick);
+
+        Program.Require(RouteBill(1, stove, 100) is { PreferredPawnId: 2, IsApprenticeRoute: true },
+            "Ordinary cooking should train the apprentice.");
+        Program.Require(claims.TryCreateClaim(order, false, 100) && claims.AcceptClaim(order.OrderId, 101),
+            "The player should be able to accept the recommended supply assignment.");
+        Program.Require(RouteBill(1, stove, 101) is null,
+            "Skill routing must let the approved cook reach vanilla bill eligibility.");
+        Program.Require(RouteBill(2, stove, 101) is { PreferredPawnId: 2, IsApprenticeRoute: true } &&
+            RouteBill(1, stove with { ThingId = 43 }, 101) is { PreferredPawnId: 2, IsApprenticeRoute: true } &&
+            RouteBill(1, stove, 200) is { PreferredPawnId: 2, IsApprenticeRoute: true },
+            "The routing exemption must match the claim's pawn, workstation, and lifetime.");
+    }
+
+    internal static void DisabledScannerTagExcludesWorkerButBusyEligibleBackupCounts()
+    {
+        static bool IsAssigned(bool workTypeActive, bool workTypeTagDisabled, bool scannerTagDisabled) =>
+            workTypeActive && !workTypeTagDisabled && !scannerTagDisabled;
+
+        var task = new ManagedSkillTask("produce drugs", "Crafting", TaskStakes.LowStakes, true, 0, 20, 8, 2);
+        SkillWorkerSnapshot[] workers =
+        [
+            new(1, "Available crafter", 14, PassionTier.None, 1.0, true, true, 2),
+            new(2, "Crafter with Intellectual disabled", 20, PassionTier.None, 1.5, true, true, 1,
+                IsAssignedToWorkType: IsAssigned(true, false, true)),
+            new(3, "Apprentice", 5, PassionTier.Major, 0.6, true, true, 3)
+        ];
+
+        Program.Require(SkillRoutingPlanner.SelectWorker(task, workers, 100) is
+            { PreferredPawnId: 3, IsApprenticeRoute: true }, "The scanner-ineligible expert must not count toward coverage.");
+        Program.Require(SkillRoutingPlanner.SelectWorker(task with { Stakes = TaskStakes.HighStakes }, workers, 100) is
+            { PreferredPawnId: 1 }, "The scanner-ineligible expert must not be selected even when available.");
+        workers[1] = workers[1] with { IsAssignedToWorkType = IsAssigned(true, false, false), IsAvailableNow = false };
+        Program.Require(SkillRoutingPlanner.SelectWorker(task, workers, 100) is
+            { PreferredPawnId: 1, IsApprenticeRoute: false }, "A busy but scanner-eligible backup should count toward coverage.");
+    }
+
     internal static void UniqueIngredientAccessSelectsAndRevalidatesBackupDoctor()
     {
         var task = new ManagedSkillTask("implant", "Medicine", TaskStakes.HighStakes, true, 0, 20, 8, 2);
@@ -108,7 +160,7 @@ internal static class SkillRoutingTests
             guard.TryGetActiveGuard(task.TaskKey, 2) is null, "Release the guard when the backup loses access.");
     }
 
-    internal static void ExpiredGuardLetsLatePollThroughOnceAndPrunesVanishedTasks()
+    internal static void ExpiredGuardLetsBothBillPollsThroughAndPrunesVanishedTasks()
     {
         var guard = new AntiBypassGuard();
         var decision = new SkillRoutingDecision("late poll", 1, "Preferred worker", false, "Specialist", 900);
@@ -116,14 +168,20 @@ internal static class SkillRoutingTests
         guard.SetGuard(decision with { TaskKey = "vanished task" });
         guard.PruneExpired(960);
         Program.Require(guard.TryGetActiveGuard(decision.TaskKey, 1050) is null &&
-            guard.TryConsumePendingFallback(decision.TaskKey), "The first late poll must pass through after periodic pruning.");
-        Program.Require(!guard.TryConsumePendingFallback(decision.TaskKey), "Fallback must be consumed only once.");
+            guard.TryConsumePendingFallback(decision.TaskKey, 2, 1050), "HasJobOnThing must pass after periodic pruning.");
+        Program.Require(guard.TryConsumePendingFallback(decision.TaskKey, 2, 1050),
+            "JobOnThing must also pass for the same pawn and bill in the same tick.");
+        Program.Require(!guard.TryConsumePendingFallback(decision.TaskKey, 2, 1051),
+            "The same pawn must be eligible for normal routing again on the next tick.");
 
         guard.SetGuard(decision with { TaskKey = "poll detects expiry" });
         Program.Require(guard.TryGetActiveGuard("poll detects expiry", 1050) is null &&
-            guard.TryConsumePendingFallback("poll detects expiry"), "A poll that discovers expiry must get the same fallback.");
+            guard.TryConsumePendingFallback("poll detects expiry", 2, 1050), "A poll that discovers expiry must get the same fallback.");
+        Program.Require(!guard.TryConsumePendingFallback("poll detects expiry", 3, 1050),
+            "A different pawn must re-evaluate normally even in the same tick.");
         guard.PruneExpired(60_900);
-        Program.Require(!guard.TryConsumePendingFallback("vanished task"), "Stale fallback for a vanished task must be removed.");
+        Program.Require(!guard.TryConsumePendingFallback("vanished task", 2, 60_900),
+            "Stale fallback for a vanished task must be removed.");
     }
 
     internal static void MinorTendingTrainsApprenticesAndLeavesProtectedTendingAlone()
@@ -145,7 +203,10 @@ internal static class SkillRoutingTests
         Program.Require(RouteTend(selfTend: true) is null, "Self-tend must remain available.");
         Program.Require(RouteTend(humanlike: false) is null, "This routing should leave animal tending alone.");
         Program.Require(RouteTend(emergency: true) is null, "The emergency work giver must retain control.");
-        Program.Require(RouteTend(bleedRate: 0.011f) is null, "A bleeding patient must bypass training.");
+        Program.Require(RouteTend(bleedRate: 0.01f) is null && RouteTend(bleedRate: 0.002f) is null,
+            "Patients above the triage bleeding threshold must bypass training before any claim exists.");
+        Program.Require(RouteTend(bleedRate: 0.001f) is { PreferredPawnId: 2, IsApprenticeRoute: true },
+            "Bleeding right at the threshold can remain minor tending.");
         Program.Require(RouteTend(urgentCondition: true) is null, "A life-threatening condition must bypass training.");
         Program.Require(RouteTend(hasMedicalClaim: true) is null, "A medical triage claim must retain control.");
     }

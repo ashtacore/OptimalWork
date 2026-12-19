@@ -7,7 +7,8 @@ public static class SkillRoutingPlanner
 {
     public static bool CanRouteMinorTend(bool forced, bool selfTend, bool humanlike, bool emergency,
         float bleedRate, bool urgentCondition, bool hasMedicalClaim) =>
-        !forced && !selfTend && humanlike && !emergency && bleedRate <= 0.01f && !urgentCondition && !hasMedicalClaim;
+        !forced && !selfTend && humanlike && !emergency && bleedRate <= MedicalTriagePlanner.MinBleedingRate &&
+        !urgentCondition && !hasMedicalClaim;
 
     public static SkillRoutingDecision? SelectWorker(ManagedSkillTask task,
         IReadOnlyList<SkillWorkerSnapshot> allColonyWorkers, int currentTick, int guardDurationTicks = 900) =>

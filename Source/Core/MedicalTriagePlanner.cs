@@ -6,6 +6,8 @@ namespace OptimalWork.Core;
 
 public static class MedicalTriagePlanner
 {
+    public const float MinBleedingRate = 0.001f;
+
     public static IReadOnlyList<TriageAssignment> Plan(
         IReadOnlyList<PatientTriageSnapshot> patients, IReadOnlyList<DoctorCandidateSnapshot> doctors,
         IReadOnlyList<DoctorPatientEdge> edges, int maxMedicalWorkers = 0)
