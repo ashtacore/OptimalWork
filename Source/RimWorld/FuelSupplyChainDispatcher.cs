@@ -36,7 +36,7 @@ internal static class FuelSupplyChainDispatcher
     internal static void EvaluateAndQueue(
         Map map, OptimalWorkMapComponent component, FuelPowerForecast forecast, AutomationMode mode, int tick)
     {
-        var alerts = component.ActiveBlockerAlerts;
+        var alerts = component.ActiveFuelAlerts;
         alerts.Clear();
         var consumers = forecast.Consumers.ToDictionary(static p => p.ThingId);
 
@@ -457,7 +457,7 @@ internal static class FuelSupplyChainDispatcher
 
                             staffed.Add(bill);
                             chosen.Clear();
-                            if (BillIngredientSearch.Value?.Invoke(bill, pawn, table, chosen, null) != true)
+                            if (!TryFindBillIngredients(bill, pawn, table, chosen))
                                 continue;
 
                             // Vanilla can select this bill first. A later bill cannot inherit its worker or inputs.
@@ -521,7 +521,7 @@ internal static class FuelSupplyChainDispatcher
                 continue;
 
             chosen.Clear();
-            if (BillIngredientSearch.Value?.Invoke(bill, pawn, table, chosen, null) != true)
+            if (!TryFindBillIngredients(bill, pawn, table, chosen))
                 continue;
 
             if (bill.GetUniqueLoadID() != billId || Output(bill.recipe, fuel) <= 0 ||
@@ -535,14 +535,57 @@ internal static class FuelSupplyChainDispatcher
         return false;
     }
 
+    internal static bool PreservesFuelCommitments(Pawn pawn, Thing target, OptimalWorkMapComponent component,
+        Job? job = null)
+    {
+        if (target.TryGetComp<CompRefuelable>() is not { } comp)
+            return false;
+
+        int needed = comp.GetFuelCountToFullyRefuel();
+        var pickups = new List<ThingCount>();
+        if (comp.Props.atomicFueling)
+        {
+            IEnumerable<Thing?>? stacks = job is null
+                ? AtomicFuelSearch.Value?.Invoke(pawn, target)
+                : job.targetQueueB?.Select(pickup => pickup.Thing);
+            if (stacks is null)
+                return false;
+
+            foreach (var stack in stacks)
+            {
+                if (stack is null || !UsablePickup(stack))
+                    return false;
+                pickups.Add(new ThingCount(stack, stack.stackCount, ignoreStackLimit: true));
+            }
+            if (pickups.Sum(pickup => pickup.Count) < needed)
+                return false;
+        }
+        else
+        {
+            var stack = job is null ? FuelSearch.Value?.Invoke(pawn, target) : job.targetB.Thing;
+            // A short first pickup can trigger vanilla's search for additional, unbudgeted stacks.
+            if (stack is null || !UsablePickup(stack) || stack.stackCount < needed)
+                return false;
+            pickups.Add(new ThingCount(stack, stack.stackCount, ignoreStackLimit: true));
+        }
+
+        // Refuel drivers reserve each whole pickup stack, including any units left after the refill.
+        return pickups.Count > 0 && PreservesLiveRefuelCommitments(pawn.Map, component, pickups, target.thingIDNumber);
+
+        bool UsablePickup(Thing stack) => stack.Spawned && stack.Map == pawn.Map &&
+            comp.Props.fuelFilter.Allows(stack) && !stack.IsForbidden(Faction.OfPlayer) &&
+            FuelPowerCollector.CanReachFuel(pawn, stack) && !pawn.Map.reservationManager.IsReserved(stack);
+    }
+
     private static bool PreservesLiveRefuelCommitments(
-        Map map, OptimalWorkMapComponent component, List<ThingCount> ingredients)
+        Map map, OptimalWorkMapComponent component, List<ThingCount> ingredients, int? refillTargetId = null)
     {
         if (component.LastFuelPowerForecast is not { } forecast)
             return false;
 
         var ingredientDefs = ingredients.Select(item => item.Thing.def.defName).ToHashSet(StringComparer.Ordinal);
-        var consumers = forecast.Consumers.Where(p => !p.AutoRefuelBlocked && ingredientDefs.Contains(p.FuelDefName))
+        var consumers = forecast.Consumers.Where(p => p.ThingId != refillTargetId &&
+                !p.AutoRefuelBlocked && ingredientDefs.Contains(p.FuelDefName))
             .OrderByDescending(static p => p.IsCriticalThreat)
             .ThenBy(static p => p.HoursRemaining).ThenBy(static p => p.ThingId).ToArray();
         if (consumers.Length == 0)
@@ -553,6 +596,11 @@ internal static class FuelSupplyChainDispatcher
             .Where(c => c.Order.FuelActionKind == FuelChainActionKind.RefuelDevice &&
                 (c.Dispatched || c.Order.ExpiresTick > tick))
             .ToDictionary(c => c.Order.FuelConsumerThingId);
+        if (refillTargetId.HasValue && consumers.Any(consumer =>
+                refuels.TryGetValue(consumer.ThingId, out var claim) && !claim.Dispatched &&
+                claim.Order.FuelRefillSource is { } source &&
+                ingredients.Any(item => source.StackIds.Contains(item.Thing.thingIDNumber))))
+            return false;
         var refuelers = FuelPowerCollector.CollectRefuelers(map);
         var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
         foreach (var claim in refuels.Values)
@@ -667,14 +715,17 @@ internal static class FuelSupplyChainDispatcher
         return Math.Max(0, stock - reserve);
     }
 
-    private static bool CanRunBill(Pawn pawn, Bill bill, WorkGiver_DoBill scanner, int tick) =>
+    internal static bool TryFindBillIngredients(Bill bill, Pawn pawn, Thing table, List<ThingCount> chosen) =>
+        BillIngredientSearch.Value?.Invoke(bill, pawn, table, chosen, null) == true;
+
+    internal static bool CanRunBill(Pawn pawn, Bill bill, WorkGiver_DoBill scanner, int tick) =>
         (bill.recipe.requiredGiverWorkType is not { } workType || workType == scanner.def.workType) &&
         bill.nextTickToSearchForIngredients <= tick && CanStartProductionBill(pawn, bill);
 
     private static bool HasPower(Building_WorkTable table) =>
         table.GetComp<CompPowerTrader>() is not { PowerOn: false };
 
-    private static bool HasEligibleBill(Bill bill) =>
+    internal static bool HasEligibleBill(Bill bill) =>
         bill is Bill_Production && bill.recipe.AvailableNow && BaselinePriorityCollector.HasBillDemand(bill);
 
     private static bool CanStartProductionBill(Pawn pawn, Bill bill)

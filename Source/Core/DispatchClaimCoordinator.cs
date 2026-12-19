@@ -40,12 +40,13 @@ public sealed class DispatchClaimCoordinator
     }
 
     internal static bool CanYieldToMedicalTriage(ActiveDispatchClaim claim) =>
-        !claim.Dispatched && claim.Order.Category == AutomationCategory.FuelAndPower;
+        !claim.Dispatched && claim.Order.Category is AutomationCategory.FuelAndPower or AutomationCategory.FoodAndRecovery;
 
     internal bool RefreshFuelClaim(ActiveDispatchClaim claim, DispatchOrder replacement, int tick)
     {
         if (!TryGetLiveClaim(claim.Order.OrderId, tick, out var current) || !ReferenceEquals(claim, current) ||
-            !CanYieldToMedicalTriage(claim) || replacement.Category != AutomationCategory.FuelAndPower ||
+            claim.Dispatched || claim.Order.Category != AutomationCategory.FuelAndPower ||
+            replacement.Category != AutomationCategory.FuelAndPower ||
             claim.Order.PawnId != replacement.PawnId || claim.Order.Target != replacement.Target ||
             claim.Order.FuelConsumerThingId != replacement.FuelConsumerThingId ||
             claim.Order.FuelDefName != replacement.FuelDefName || claim.Order.FuelBillLoadId != replacement.FuelBillLoadId)
@@ -100,7 +101,7 @@ public sealed class DispatchClaimCoordinator
     {
         // Dictionary removals do not invalidate its enumerator on the supported runtime.
         foreach (var claim in claims.Values)
-            if (claim.Order.ExpiresTick <= currentTick && !TracksActiveFuelJob(claim))
+            if (claim.Order.ExpiresTick <= currentTick && !TracksActiveSupplyJob(claim))
                 Remove(claim);
 
         foreach (var (target, until) in snoozedUntil)
@@ -134,11 +135,11 @@ public sealed class DispatchClaimCoordinator
 
     public bool IsTargetClaimedByOther(DispatchTargetKey target, int pawnId, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
-        claim.Order.PawnId != pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveFuelJob(claim));
+        claim.Order.PawnId != pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim));
 
-    // The map component releases fuel claims once their matching live job ends.
-    private static bool TracksActiveFuelJob(ActiveDispatchClaim claim) =>
-        claim.Dispatched && claim.Order.Category == AutomationCategory.FuelAndPower;
+    // The map component releases supply claims once their matching live job ends.
+    private static bool TracksActiveSupplyJob(ActiveDispatchClaim claim) =>
+        claim.Dispatched && claim.Order.Category is AutomationCategory.FuelAndPower or AutomationCategory.FoodAndRecovery;
 
     public bool IsTargetSnoozed(DispatchTargetKey target, int currentTick) =>
         snoozedUntil.TryGetValue(TargetIdentity(target), out var until) && until > currentTick;
