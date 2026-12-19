@@ -18,7 +18,11 @@ public sealed record DispatchOrder(
     string Reason,
     bool AllowEmergencyPass,
     int CreatedTick,
-    int ExpiresTick);
+    int ExpiresTick)
+{
+    internal string? FuelDefName { get; init; }
+    internal int FuelConsumerThingId { get; init; }
+}
 
 public sealed class ActiveDispatchClaim
 {

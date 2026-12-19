@@ -251,7 +251,7 @@ internal static class BaselinePriorityCollector
         return demands;
     }
 
-    private static bool HasBillDemand(Bill bill)
+    internal static bool HasBillDemand(Bill bill)
     {
         if (bill.suspended || bill.deleted || bill is Bill_Autonomous { State: FormingState.Forming })
             return false;

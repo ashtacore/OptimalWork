@@ -65,7 +65,13 @@ internal static class Program
             (nameof(FuelPowerForecasterTests.FuelPerItemConvertsReserveDemandBeforeRounding), FuelPowerForecasterTests.FuelPerItemConvertsReserveDemandBeforeRounding),
             (nameof(FuelPowerForecasterTests.ExactHorizonFuelIsRoutineEvenWhenReadyToRefuel), FuelPowerForecasterTests.ExactHorizonFuelIsRoutineEvenWhenReadyToRefuel),
             (nameof(FuelPowerForecasterTests.SubHorizonFuelIsHighOnlyWhenStockCannotCoverTheDeficit), FuelPowerForecasterTests.SubHorizonFuelIsHighOnlyWhenStockCannotCoverTheDeficit),
-            (nameof(FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower), FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower)
+            (nameof(FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower), FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower),
+            (nameof(FuelSupplyChainPlannerTests.AvailableWoodSchedulesDirectRefuelWithoutCuttingTrees), FuelSupplyChainPlannerTests.AvailableWoodSchedulesDirectRefuelWithoutCuttingTrees),
+            (nameof(FuelSupplyChainPlannerTests.ShortfallCutsMinimalMarkedTreesNeededForHospitalGenerator), FuelSupplyChainPlannerTests.ShortfallCutsMinimalMarkedTreesNeededForHospitalGenerator),
+            (nameof(FuelSupplyChainPlannerTests.ZeroMarkedTreesEmitsBlockerAlertWithoutAutoDesignatingByDefault), FuelSupplyChainPlannerTests.ZeroMarkedTreesEmitsBlockerAlertWithoutAutoDesignatingByDefault),
+            (nameof(FuelSupplyChainPlannerTests.OptInAutoDesignateTreesSelectsOnlyMinimalMatureTrees), FuelSupplyChainPlannerTests.OptInAutoDesignateTreesSelectsOnlyMinimalMatureTrees),
+            (nameof(FuelSupplyChainPlannerTests.ChemfuelShortfallSchedulesRefineryBatchOrEmitsUnpoweredBlockerAlert), FuelSupplyChainPlannerTests.ChemfuelShortfallSchedulesRefineryBatchOrEmitsUnpoweredBlockerAlert),
+            (nameof(FuelSupplyChainPlannerTests.DisabledAutoRefuelEmitsWarningWithoutBypassingPlayerSetting), FuelSupplyChainPlannerTests.DisabledAutoRefuelEmitsWarningWithoutBypassingPlayerSetting)
         ];
 
         int failures = 0;
