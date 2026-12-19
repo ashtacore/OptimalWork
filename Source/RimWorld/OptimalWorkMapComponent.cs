@@ -163,6 +163,12 @@ public sealed class OptimalWorkMapComponent : MapComponent
             }
             PrisonerMedicalTrainingDispatcher.EvaluateAndApply(map, this, tick);
             TickProfiler.RecordForecast(TickBudgetProfiler.ToMicroseconds(Stopwatch.GetTimestamp() - start));
+            if (LoadedModManager.GetMod<OptimalWorkMod>()?.DebugLogging == true)
+            {
+                var urgent = TickProfiler.Urgent;
+                var forecast = TickProfiler.Forecast;
+                Log.Message($"[OptimalWork] Profiler ({map.Index}): urgent={urgent.AverageMicroseconds:0.0}us (max {urgent.MaxMicroseconds:0.0}us, n={urgent.SampleCount}), forecast={forecast.AverageMicroseconds:0.0}us (max {forecast.MaxMicroseconds:0.0}us, n={forecast.SampleCount}), amortized={TickProfiler.AmortizedMicrosecondsPerTick:0.00}us/tick");
+            }
         }
         else if (LastFuelPowerForecast is null)
         {

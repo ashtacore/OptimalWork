@@ -269,6 +269,8 @@ internal static class SkillRoutingAdapter
                 (!requireApprenticeOnly || record.Level < task.BackupSkillTarget) && CanTakeTask(candidate);
             double effectiveness = available && effectivenessStat is not null
                 ? candidate.GetStatValue(effectivenessStat) : record.Level;
+            MoodRiskLevel moodRisk = available && task.EnvironmentStress.HasStress
+                ? WorkerGuardrailSampler.SampleMoodRisk(candidate) : MoodRiskLevel.Stable;
             workers.Add(new(candidate.thingIDNumber, available ? candidate.LabelShort : string.Empty, record.Level,
                 record.passion switch
                 {
@@ -280,7 +282,7 @@ internal static class SkillRoutingAdapter
                 IsAssignedToWorkType: assigned,
                 LearningRateFactor: available && awardsXp && stakes == TaskStakes.LowStakes &&
                     record.Level < task.BackupSkillTarget ? record.LearnRateFactor(false) : 1.0,
-                MoodRisk: available && stakes == TaskStakes.LowStakes ? WorkerGuardrailSampler.SampleMoodRisk(candidate) : MoodRiskLevel.Stable));
+                MoodRisk: moodRisk));
         }
 
         var decision = SkillRoutingPlanner.SelectVerifiedWorker(task, workers, tick,

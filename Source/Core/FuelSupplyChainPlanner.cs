@@ -192,7 +192,9 @@ public static class FuelSupplyChainPlanner
                            where batch.IsPowered && batch.BillLoadId is not null
                            from worker in workers
                            where worker.CanRefine && batch.IngredientsByWorker.ContainsKey(worker.PawnId)
-                           orderby Distance(worker.CellX, worker.CellZ, batch.CellX, batch.CellZ),
+                           orderby WorkerGuardrailScorer.ComputeEffectiveTravelCost(
+                               Distance(worker.CellX, worker.CellZ, batch.CellX, batch.CellZ),
+                               worker.MoodRisk, batch.EnvironmentStress),
                                batch.TableThingId, worker.PawnId
                            select (Batch: batch, Worker: worker)).ToArray();
             foreach (var (batch, worker) in options)

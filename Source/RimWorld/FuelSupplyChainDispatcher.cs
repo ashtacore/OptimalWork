@@ -455,6 +455,8 @@ internal static class FuelSupplyChainDispatcher
             int tableId = table.thingIDNumber;
             string label = table.LabelCap.ToString();
             bool powered = PowerGuard.IsPoweredForBills(map, table);
+            var environmentStress = WorkerGuardrailSampler.SampleEnvironmentStress(map,
+                table.InteractionCell.IsValid ? table.InteractionCell : table.Position);
             targets.TryAdd(tableId, table);
             var bills = table.BillStack.Bills.Where(HasEligibleBill).ToArray();
             var sources = new Dictionary<Bill, Dictionary<int, IReadOnlyList<RefineryIngredient>>>();
@@ -511,12 +513,12 @@ internal static class FuelSupplyChainDispatcher
 
                     hasBill = true;
                     candidates.Add(new(tableId, label, table.Position.x, table.Position.z, fuel, batchOutput, powered,
-                        bill.GetUniqueLoadID(), sources.GetValueOrDefault(bill) ?? new(), staffed.Contains(bill)));
+                        bill.GetUniqueLoadID(), sources.GetValueOrDefault(bill) ?? new(), staffed.Contains(bill), environmentStress));
                 }
 
                 if (!hasBill)
                     candidates.Add(new(tableId, label, table.Position.x, table.Position.z, fuel, output, powered,
-                        null, new Dictionary<int, IReadOnlyList<RefineryIngredient>>(), false));
+                        null, new Dictionary<int, IReadOnlyList<RefineryIngredient>>(), false, environmentStress));
             }
         }
 

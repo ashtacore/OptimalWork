@@ -16,7 +16,7 @@ public sealed record RefineryBillCandidate(
     int TableThingId, string TableLabel, int CellX, int CellZ, string OutputFuelDefName,
     int OutputPerBatch, bool IsPowered, string? BillLoadId,
     IReadOnlyDictionary<int, IReadOnlyList<RefineryIngredient>> IngredientsByWorker,
-    bool HasEligibleWorker)
+    bool HasEligibleWorker, TaskEnvironmentStress EnvironmentStress = default)
 {
     public bool HasUncommittedIngredients => IngredientsByWorker.Count > 0;
 }
