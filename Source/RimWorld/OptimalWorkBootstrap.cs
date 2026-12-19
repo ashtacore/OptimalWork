@@ -95,6 +95,11 @@ public static class OptimalWorkBootstrap
             throw new MissingMethodException("Expected finish-frame eligibility to inherit WorkGiver_Scanner.HasJobOnThing.");
         }
 
+        // Harmony 3 requires patching the declared MethodInfo rather than a subclass-reflected inherited method.
+        var scannerEligibility = AccessTools.DeclaredMethod(typeof(WorkGiver_Scanner),
+            nameof(WorkGiver_Scanner.HasJobOnThing), scannerParameters)
+            ?? throw new MissingMethodException("Expected WorkGiver_Scanner.HasJobOnThing(Pawn, Thing, bool) returning bool.");
+
         // RimWorld 1.7.5041 declares the humanlike override on this class.
         var tendEligibility = AccessTools.Method(typeof(WorkGiver_TendOther_Humanlike),
             nameof(WorkGiver_Tend.HasJobOnThing), scannerParameters);
@@ -132,7 +137,7 @@ public static class OptimalWorkBootstrap
                 finalizer: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.RestoreBillScan)));
             harmony.Patch(billEligibility,
                 postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterBillEligibility)));
-            harmony.Patch(frameEligibility,
+            harmony.Patch(scannerEligibility,
                 postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterFrameEligibility)));
             harmony.Patch(tendEligibility,
                 postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterTendEligibility)));

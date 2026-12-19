@@ -21,7 +21,8 @@ internal sealed class DispatchStatusPanel
     internal void Draw(Map map, OptimalWorkMapComponent component)
     {
         var windows = Find.WindowStack;
-        if (LoadedModManager.GetMod<OptimalWorkMod>()?.ShowStatusPanel != true ||
+        var mod = LoadedModManager.GetMod<OptimalWorkMod>();
+        if (mod is not { ShowStatusPanel: true } ||
             Find.CurrentMap != map || !WorldRendererUtility.DrawingMap ||
             Find.UIRoot.screenshotMode.FiltersCurrentEvent ||
             windows.NonImmediateDialogWindowOpen || windows.AnyWindowAbsorbingAllInput)
@@ -46,10 +47,12 @@ internal sealed class DispatchStatusPanel
         foreach (var location in bar.DrawLocs)
             top = Math.Max(top, location.y + bar.Size.y + Padding);
 
-        float height = Math.Min(Math.Min(MaximumHeight, HeaderHeight + Math.Max(1, count) * RowHeight + 2 * Padding),
+        float telemetryHeight = mod.DebugLogging ? HeaderHeight : 0f;
+        float headerHeight = HeaderHeight + telemetryHeight;
+        float height = Math.Min(Math.Min(MaximumHeight + telemetryHeight, headerHeight + Math.Max(1, count) * RowHeight + 2 * Padding),
             UI.screenHeight - top);
         float width = Math.Min(460f, UI.screenWidth);
-        if (height < HeaderHeight + 2 * Padding || width <= 3 * (ButtonWidth + 3f) + 2 * Padding + 20f)
+        if (height < headerHeight + 2 * Padding || width <= 3 * (ButtonWidth + 3f) + 2 * Padding + 20f)
         {
             pressedButton = null;
             return;
@@ -88,8 +91,20 @@ internal sealed class DispatchStatusPanel
                     component.CycleMapMode();
                 }
 
-                var viewport = new Rect(Padding, Padding + HeaderHeight, width - 2 * Padding,
-                    height - HeaderHeight - 2 * Padding);
+                if (telemetryHeight > 0f)
+                {
+                    var profiler = component.TickProfiler;
+                    var urgent = profiler.Urgent;
+                    var forecast = profiler.Forecast;
+                    var label = new Rect(Padding, Padding + HeaderHeight, width - 2 * Padding, telemetryHeight);
+                    var summary = $"TPS cost {profiler.AmortizedMicrosecondsPerTick:0.##} µs/tick · " +
+                        $"Urg {urgent.AverageMicroseconds:0}/{urgent.MaxMicroseconds:0} · " +
+                        $"Fcst {forecast.AverageMicroseconds:0}/{forecast.MaxMicroseconds:0} µs avg/max";
+                    Widgets.Label(label, summary.Truncate(label.width));
+                }
+
+                var viewport = new Rect(Padding, Padding + headerHeight, width - 2 * Padding,
+                    height - headerHeight - 2 * Padding);
                 if (count == 0)
                 {
                     scrollPosition = Vector2.zero;

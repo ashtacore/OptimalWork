@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using System.Linq;
 using OptimalWork.Core;
 using RimWorld;
@@ -9,8 +10,8 @@ namespace OptimalWork.RimWorld;
 
 public sealed class OptimalWorkMapComponent : MapComponent
 {
-    public const int UrgentIntervalTicks = 120;
-    public const int ForecastIntervalTicks = 600;
+    public const int UrgentIntervalTicks = TickBudgetProfiler.UrgentIntervalTicks;
+    public const int ForecastIntervalTicks = TickBudgetProfiler.ForecastIntervalTicks;
     private const int EmergencyInterruptCooldownTicks = 2500;
 
     private CategoryModeOverride modeOverride;
@@ -26,6 +27,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     {
     }
 
+    public TickBudgetProfiler TickProfiler { get; } = new();
     public WorkTraceBuffer TraceBuffer { get; } = new(64);
     public PriorityLockStore PriorityLocks { get; } = new();
     public PrisonerTrainingStore PrisonerTraining { get; } = new();
@@ -100,8 +102,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
         int tick = Find.TickManager.TicksGame;
         bool forecastDue = LastForecastEvaluationTick is not int forecastTick ||
             tick - forecastTick >= ForecastIntervalTicks;
-        bool urgentFuelDue = false;
-        bool urgentCrisisDue = false;
+        bool urgentDue = LastUrgentEvaluationTick is not int urgentTick ||
+            tick - urgentTick >= UrgentIntervalTicks;
+        if (!urgentDue && !forecastDue && LastFuelPowerForecast is not null)
+            return;
+
         bool hadActiveCrisis = ActiveCrisisAlerts.Count > 0;
         var fuelMode = GetEffectiveMode(AutomationCategory.FuelAndPower);
         var foodMode = GetEffectiveMode(AutomationCategory.FoodAndRecovery);
@@ -112,8 +117,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
         }
         if (fuelMode is null)
             ActiveFuelAlerts.Clear();
-        if (LastUrgentEvaluationTick is not int urgentTick || tick - urgentTick >= UrgentIntervalTicks)
+        bool debugLogging = (urgentDue || forecastDue) && LoadedModManager.GetMod<OptimalWorkMod>()?.DebugLogging == true;
+        if (urgentDue)
         {
+            long allocatedBefore = debugLogging ? System.GC.GetAllocatedBytesForCurrentThread() : 0;
+            long start = Stopwatch.GetTimestamp();
             LastUrgentEvaluationTick = tick;
             SkillGuards.PruneExpired(tick);
             foreach (var (taskKey, retryTick) in SkillRoutingRetryTicks)
@@ -130,38 +138,58 @@ public sealed class OptimalWorkMapComponent : MapComponent
             EvaluateDispatchClaims(tick, fuelMode, foodMode);
             ConsumeBedDeliveries();
             EvaluateMedicalTriage(tick);
-            urgentFuelDue = !forecastDue && fuelMode.HasValue &&
+            bool urgentFuelDue = !forecastDue && fuelMode.HasValue &&
                 LastFuelPowerForecast?.Consumers.Any(static projection => projection.IsCriticalThreat) == true;
-            urgentCrisisDue = !forecastDue && foodMode.HasValue && (hadActiveCrisis ||
+            bool urgentCrisisDue = !forecastDue && foodMode.HasValue && (hadActiveCrisis ||
                 RecoveryCrisisDispatcher.HasBlight(map) || RecoveryCrisisDispatcher.HasThreateningWeather(map) ||
                 map.gameConditionManager.ElectricityDisabled(map) || RecoveryCrisisDispatcher.HasWarmFreezer(map) ||
                 Claims.GetActiveClaims().Any(c => !c.Dispatched && c.Order.CrisisActionKind is
                     CrisisActionKind.CutBlightedPlant or CrisisActionKind.HaulSpoilingFood or CrisisActionKind.EmergencyHarvestCrop));
+            if (!forecastDue && (urgentFuelDue || LastFuelPowerForecast is null))
+                EvaluateFuel(tick, fuelMode);
+            if (urgentCrisisDue && foodMode is AutomationMode urgentFood)
+                RecoveryCrisisDispatcher.EvaluateAndQueue(map, this, urgentFood, tick);
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            long allocatedBytes = debugLogging ? System.GC.GetAllocatedBytesForCurrentThread() - allocatedBefore : 0;
+            TickProfiler.RecordUrgent(TickBudgetProfiler.ToMicroseconds(elapsed), allocatedBytes);
         }
 
         if (forecastDue)
         {
+            long allocatedBefore = debugLogging ? System.GC.GetAllocatedBytesForCurrentThread() : 0;
+            long start = Stopwatch.GetTimestamp();
             LastForecastEvaluationTick = tick;
             EvaluateBaselinePriorities(tick);
-        }
-
-        if (forecastDue || urgentFuelDue || LastFuelPowerForecast is null)
-        {
-            LastFuelPowerForecast = fuelPowerCollector.Collect(map, this, tick);
-            if (fuelMode is AutomationMode mode)
-                FuelSupplyChainDispatcher.EvaluateAndQueue(map, this, LastFuelPowerForecast, mode, tick);
-        }
-
-        if (foodMode is AutomationMode food)
-        {
-            if (forecastDue || urgentCrisisDue)
+            EvaluateFuel(tick, fuelMode);
+            if (foodMode is AutomationMode food)
+            {
                 RecoveryCrisisDispatcher.EvaluateAndQueue(map, this, food, tick);
-            if (forecastDue)
                 FoodSupplyChainDispatcher.EvaluateAndQueue(map, this, food, tick);
-        }
-
-        if (forecastDue)
+            }
             PrisonerMedicalTrainingDispatcher.EvaluateAndApply(map, this, tick);
+            long elapsed = Stopwatch.GetTimestamp() - start;
+            long allocatedBytes = debugLogging ? System.GC.GetAllocatedBytesForCurrentThread() - allocatedBefore : 0;
+            TickProfiler.RecordForecast(TickBudgetProfiler.ToMicroseconds(elapsed), allocatedBytes);
+            if (debugLogging)
+            {
+                var urgent = TickProfiler.Urgent;
+                var forecast = TickProfiler.Forecast;
+                Log.Message($"[OptimalWork] Profiler ({map.Index}): urgent={urgent.AverageMicroseconds:0.0}us (max {urgent.MaxMicroseconds:0.0}us, n={urgent.SampleCount}), forecast={forecast.AverageMicroseconds:0.0}us (max {forecast.MaxMicroseconds:0.0}us, n={forecast.SampleCount}), urgentAlloc={urgent.MaxAllocatedBytes}B, forecastAlloc={forecast.MaxAllocatedBytes}B, amortized={TickProfiler.AmortizedMicrosecondsPerTick:0.00}us/tick");
+            }
+        }
+        else if (LastFuelPowerForecast is null)
+        {
+            // A player toggled the critical-load designation between cadences.
+            EvaluateFuel(tick, fuelMode);
+        }
+    }
+
+    private void EvaluateFuel(int tick, AutomationMode? fuelMode)
+    {
+        var forecast = fuelPowerCollector.Collect(map, this, tick);
+        LastFuelPowerForecast = forecast;
+        if (fuelMode is AutomationMode mode)
+            FuelSupplyChainDispatcher.EvaluateAndQueue(map, this, forecast, mode, tick);
     }
 
     public override void MapComponentOnGUI() => statusPanel.Draw(map, this);
@@ -432,6 +460,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
             LastUrgentEvaluationTick = null;
             LastForecastEvaluationTick = null;
             LastFuelPowerForecast = null;
+            TickProfiler.Reset();
             fuelPowerCollector.Clear();
         }
     }

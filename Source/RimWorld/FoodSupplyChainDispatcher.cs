@@ -51,7 +51,7 @@ internal static class FoodSupplyChainDispatcher
             bool bills = scanners.Any(g => g is WorkGiver_DoBill);
             bool hunt = scanners.Any(g => g is WorkGiver_HunterHunt) && CanHunt(pawn);
             workers.Add(new(pawn.thingIDNumber, pawn.LabelShort, pawn.Position.x, pawn.Position.z,
-                bills, bills, hunt, scanners.Any(g => g is WorkGiver_Refuel)));
+                bills, bills, hunt, scanners.Any(g => g is WorkGiver_Refuel), WorkerGuardrailSampler.SampleMoodRisk(pawn)));
             workerScanners.Add(pawn.thingIDNumber, (pawn, scanners));
         }
 
@@ -254,7 +254,9 @@ internal static class FoodSupplyChainDispatcher
             if (!targetKeys.Add((id, kind)))
                 return;
             things[id] = thing;
-            targets.Add(new(id, thing.LabelShort, thing.Position.x, thing.Position.z, kind, nutrition, marked, safe, huntInProgress));
+            targets.Add(new(id, thing.LabelShort, thing.Position.x, thing.Position.z, kind, nutrition, marked, safe, huntInProgress,
+                WorkerGuardrailSampler.SampleEnvironmentStress(map, thing.Position,
+                    kind is FoodActionKind.ButcherCorpse or FoodActionKind.HuntMarkedPrey)));
         }
 
         bool CanAssign(FoodActionKind kind, int pawnId, int thingId)
