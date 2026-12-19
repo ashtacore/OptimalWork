@@ -88,6 +88,13 @@ public sealed class OptimalWorkMapComponent : MapComponent
         LastFuelPowerForecast = null;
     }
 
+    public override void FinalizeInit()
+    {
+        base.FinalizeInit();
+        // Pawns can pick up saved bills before the first MapComponentTick.
+        PrisonerMedicalTrainingDispatcher.RetireUnstartedManagedBillsIfHooksUnavailable(map, this);
+    }
+
     public override void MapComponentTick()
     {
         int tick = Find.TickManager.TicksGame;

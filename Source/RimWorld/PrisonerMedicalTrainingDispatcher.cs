@@ -3,12 +3,36 @@ using System.Linq;
 using OptimalWork.Core;
 using RimWorld;
 using Verse;
-using Verse.AI;
 
 namespace OptimalWork.RimWorld;
 
 internal static class PrisonerMedicalTrainingDispatcher
 {
+    private static bool HooksReady =>
+        OptimalWorkBootstrap.SkillRoutingReady && OptimalWorkBootstrap.PrisonerTrainingGizmoReady;
+
+    internal static void RetireUnstartedManagedBillsIfHooksUnavailable(Map map, OptimalWorkMapComponent component)
+    {
+        if (HooksReady)
+            return;
+
+        var store = component.PrisonerTraining;
+        var trackedPawns = store.GetTrackedPrisonerIds();
+        if (trackedPawns.Count == 0)
+            return;
+
+        var pawns = map.mapPawns.AllPawns;
+        var protectedBills = GetProtectedBills(pawns);
+        foreach (var pawn in pawns)
+        {
+            if (trackedPawns.Contains(pawn.thingIDNumber))
+            {
+                CancelUnstartedManagedBills(pawn, store, store.GetManagedBillsForPrisoner(pawn.thingIDNumber),
+                    protectedBills);
+            }
+        }
+    }
+
     internal static void EvaluateAndApply(Map map, OptimalWorkMapComponent component, int tick)
     {
         var store = component.PrisonerTraining;
@@ -20,7 +44,8 @@ internal static class PrisonerMedicalTrainingDispatcher
         var remove = RecipeDefOf.RemoveBodyPart;
         var colony = ReadColony(map, component, tick, install, remove);
         var medicineByCare = new Dictionary<MedicalCareCategory, int>();
-        var protectedBills = GetProtectedBills(map);
+        var pawns = map.mapPawns.AllPawns;
+        var protectedBills = GetProtectedBills(pawns);
         var candidates = new List<PrisonerPracticeCandidate>(trackedPawns.Count);
         var targets = new Dictionary<int, (Pawn Pawn, BodyPartRecord? InstallPart, BodyPartRecord? RemovePart,
             HashSet<Bill> ProtectedBills)>();
@@ -31,7 +56,7 @@ internal static class PrisonerMedicalTrainingDispatcher
                 return;
 
             var pawnProtectedBills = pawn.MapHeld is { } heldMap && heldMap != map
-                ? GetProtectedBills(heldMap) : protectedBills;
+                ? GetProtectedBills(heldMap.mapPawns.AllPawns) : protectedBills;
             if (pawnProtectedBills != protectedBills)
                 pawnProtectedBills.UnionWith(protectedBills);
             var candidate = ReadCandidate(pawn, map, store, colony, install, remove, medicineByCare,
@@ -40,7 +65,7 @@ internal static class PrisonerMedicalTrainingDispatcher
             targets.Add(candidate.PawnId, (pawn, installPart, removePart, pawnProtectedBills));
         }
 
-        foreach (var pawn in map.mapPawns.AllPawns)
+        foreach (var pawn in pawns)
             CollectPawn(pawn);
 
         if (trackedPawns.Count > 0)
@@ -77,7 +102,7 @@ internal static class PrisonerMedicalTrainingDispatcher
         RecipeDef? install, RecipeDef? remove)
     {
         var mod = LoadedModManager.GetMod<OptimalWorkMod>();
-        bool auto = OptimalWorkBootstrap.SkillRoutingReady && OptimalWorkBootstrap.PrisonerTrainingGizmoReady &&
+        bool auto = HooksReady &&
             mod?.AllowAutoPrisonerTrainingBills == true &&
             component.GetEffectiveMode(AutomationCategory.SkillAndTraining) == AutomationMode.Auto;
         bool emergency = auto && HasEmergency(map, component, tick);
@@ -99,7 +124,7 @@ internal static class PrisonerMedicalTrainingDispatcher
     {
         var store = component.PrisonerTraining;
         CancelUnstartedManagedBills(prisoner, store, store.GetManagedBillsForPrisoner(prisoner.thingIDNumber),
-            GetProtectedBills(prisoner.MapHeld));
+            GetProtectedBills(prisoner.MapHeld?.mapPawns.AllPawns));
     }
 
     internal static bool CanStartManagedBill(Bill_Medical bill, Pawn prisoner, OptimalWorkMapComponent component)
@@ -334,15 +359,15 @@ internal static class PrisonerMedicalTrainingDispatcher
         return minimum;
     }
 
-    private static HashSet<Bill> GetProtectedBills(Map? map)
+    private static HashSet<Bill> GetProtectedBills(IEnumerable<Pawn>? pawns)
     {
         var bills = new HashSet<Bill>();
-        if (map is null)
+        if (pawns is null)
             return bills;
 
-        foreach (var pawn in map.mapPawns.AllPawnsSpawned)
+        foreach (var pawn in pawns)
         {
-            if (pawn.CurJob is { bill: { } active } job && job.def == JobDefOf.DoBill)
+            if (pawn.CurJob?.bill is { } active)
                 bills.Add(active);
 
             // A suspended operation or a player order can still hold a reference to its bill.
