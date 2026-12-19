@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+/OptimalWork/Assemblies/
+.vs/
+.idea/
+*.user
+*.suo
+*.zip
+*.rws
+*.log
