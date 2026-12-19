@@ -8,6 +8,15 @@ internal static class Program
     {
         (string Name, Action Run)[] tests =
         [
+            (nameof(RecoveryCrisisPlannerTests.DeterioratingMedicineAndRottingMealsOutrankOutdoorStoneChunks), RecoveryCrisisPlannerTests.DeterioratingMedicineAndRottingMealsOutrankOutdoorStoneChunks),
+            (nameof(RecoveryCrisisPlannerTests.BlightedPlantsTakePriorityOverRoutinePerishableHauling), RecoveryCrisisPlannerTests.BlightedPlantsTakePriorityOverRoutinePerishableHauling),
+            (nameof(RecoveryCrisisPlannerTests.ColdSnapElevatesHarvestableOutdoorCropsBeforeTheyDie), RecoveryCrisisPlannerTests.ColdSnapElevatesHarvestableOutdoorCropsBeforeTheyDie),
+            (nameof(RecoveryCrisisPlannerTests.WeatherRescueHarvestsAnEightyPercentCropButLeavesABelowThresholdCrop), RecoveryCrisisPlannerTests.WeatherRescueHarvestsAnEightyPercentCropButLeavesABelowThresholdCrop),
+            (nameof(RecoveryCrisisPlannerTests.FreezerOutageHaulsSpoilingFoodOrEmitsColdStorageBlockerAlert), RecoveryCrisisPlannerTests.FreezerOutageHaulsSpoilingFoodOrEmitsColdStorageBlockerAlert),
+            (nameof(RecoveryCrisisPlannerTests.FreezerWithValidColdStorageAndNoHaulersHasNoStorageBlocker), RecoveryCrisisPlannerTests.FreezerWithValidColdStorageAndNoHaulersHasNoStorageBlocker),
+            (nameof(RecoveryCrisisPlannerTests.HigherPriorityWarmStockpileBlocksAnOtherwiseUsableColdBackup), RecoveryCrisisPlannerTests.HigherPriorityWarmStockpileBlocksAnOtherwiseUsableColdBackup),
+            (nameof(RecoveryCrisisPlannerTests.ExposedItemWithoutValidStorageDestinationIsNotDispatched), RecoveryCrisisPlannerTests.ExposedItemWithoutValidStorageDestinationIsNotDispatched),
+            (nameof(RecoveryCrisisPlannerTests.SingleWorkerIsNeverDoubleAssignedAcrossCrises), RecoveryCrisisPlannerTests.SingleWorkerIsNeverDoubleAssignedAcrossCrises),
             (nameof(AutomationPolicyTests.DefaultPolicyOnlyObserves), AutomationPolicyTests.DefaultPolicyOnlyObserves),
             (nameof(AutomationPolicyTests.CategoriesInheritGlobalMode), AutomationPolicyTests.CategoriesInheritGlobalMode),
             (nameof(AutomationPolicyTests.DisabledCategoryHasNoActions), AutomationPolicyTests.DisabledCategoryHasNoActions),

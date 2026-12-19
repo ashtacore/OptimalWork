@@ -130,14 +130,16 @@ internal static class FoodSupplyChainDispatcher
                 if (table.Faction != Faction.OfPlayer || table.IsForbidden(Faction.OfPlayer))
                     continue;
 
-                bool operational = table.CurrentlyUsableForBills();
+                bool hasPower = PowerGuard.IsPoweredForBills(map, table);
+                bool operational = hasPower && table.CurrentlyUsableForBills();
+                bool canRestoreByRefueling = hasPower && IsUnfueledStove(table);
                 bool cooks = table.def.AllRecipes.Any(r => IsRecipe(r, FoodActionKind.CookMeal));
                 bool tableCookBill = false;
                 bool tableButcherBill = false;
                 if (cooks)
                 {
                     operationalStove |= operational;
-                    if (!operational && IsUnfueledStove(table))
+                    if (!operational && canRestoreByRefueling)
                         AddTarget(table, FoodActionKind.RefuelStove);
                 }
 
@@ -152,7 +154,7 @@ internal static class FoodSupplyChainDispatcher
                         tableCookBill = true;
                         if (operational)
                             AddTarget(table, FoodActionKind.CookMeal);
-                        else if (IsUnfueledStove(table))
+                        else if (canRestoreByRefueling)
                             AddTarget(table, FoodActionKind.RefuelStove);
                     }
                     else if (IsRecipe(bill.recipe, FoodActionKind.ButcherCorpse))
@@ -164,14 +166,14 @@ internal static class FoodSupplyChainDispatcher
                     }
                 }
 
-                if (tableCookBill && raw > 0 && HasFeasibleBill(FoodActionKind.CookMeal, table, operational))
+                if (hasPower && tableCookBill && raw > 0 && HasFeasibleBill(FoodActionKind.CookMeal, table, operational))
                 {
                     feasibleCookBill = true;
                     operationalCookBill |= operational;
-                    if (!operational && IsUnfueledStove(table))
+                    if (!operational && canRestoreByRefueling)
                         unfueledCookBills.Add(table.thingIDNumber);
                 }
-                if (tableButcherBill && corpses > 0)
+                if (hasPower && tableButcherBill && corpses > 0)
                     feasibleButcherBill |= HasFeasibleBill(FoodActionKind.ButcherCorpse, table, operational);
             }
 
@@ -333,11 +335,14 @@ internal static class FoodSupplyChainDispatcher
                     WorkDispatchHook.IsEligibleTarget(pawn, prey, scanner, checkCandidateList: false, checkShouldSkip: false) &&
                     scanner.HasJobOnThing(pawn, prey, forced: false);
             case FoodActionKind.RefuelStove when scanner is WorkGiver_Refuel && thing is Building_WorkTable stove:
-                return stove.Faction == Faction.OfPlayer && IsUnfueledStove(stove) && WorkDispatchHook.IsEligibleTarget(pawn, stove, scanner) &&
+                return stove.Faction == Faction.OfPlayer && IsUnfueledStove(stove) &&
+                    PowerGuard.IsPoweredForBills(pawn.Map, stove) &&
+                    WorkDispatchHook.IsEligibleTarget(pawn, stove, scanner) &&
                     FuelSupplyChainDispatcher.IsRefuelReady(pawn, stove, scanner);
             case FoodActionKind.CookMeal or FoodActionKind.ButcherCorpse when
                 scanner is WorkGiver_DoBill bills && thing is Building_WorkTable table:
                 return table.Faction == Faction.OfPlayer && table.CurrentlyUsableForBills() &&
+                    PowerGuard.IsPoweredForBills(pawn.Map, table) &&
                     TryGetBillAssignment(kind, pawn, table, bills, out billId);
             default:
                 return false;
@@ -378,7 +383,7 @@ internal static class FoodSupplyChainDispatcher
     }
 
     private static bool IsPendingFood(ActiveDispatchClaim claim) =>
-        !claim.Dispatched && claim.Order.Category == AutomationCategory.FoodAndRecovery;
+        !claim.Dispatched && claim.Order.Category == AutomationCategory.FoodAndRecovery && !claim.Order.CrisisActionKind.HasValue;
 
     private static bool Matches(ActiveDispatchClaim claim, DispatchOrder order, AutomationMode mode) =>
         claim.AutoAccepted == (mode == AutomationMode.Auto) && claim.Order.Urgency == order.Urgency &&

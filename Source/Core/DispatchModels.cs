@@ -23,6 +23,7 @@ public sealed record DispatchOrder(
     int ExpiresTick)
 {
     internal FoodActionKind? FoodActionKind { get; init; }
+    internal CrisisActionKind? CrisisActionKind { get; init; }
     internal string? FoodBillLoadId { get; init; }
     internal string? FuelDefName { get; init; }
     internal int FuelConsumerThingId { get; init; }

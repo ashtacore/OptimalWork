@@ -13,6 +13,10 @@ Vanilla RimWorld's 1–4 Work tab is coarse, and reactive priority mods learn to
 
 ## Compatibility
 
+Food and Recovery uses ordinary work selection to cut blight, harvest sown outdoor crops during cold snaps or toxic fallout, and move spoiling food to reachable cold storage. Backup cold storage should have at least the source stockpile's priority so vanilla hauling keeps the food there.
+
+On RimWorld 1.7, `Building_WorkTable.CurrentlyUsableForBills()` and `UsableForBillsAfterFueling()` check live power. OptimalWork also checks the live Solar Flare condition before assigning power-dependent food bills or counting them toward baseline work demand. Tables that can operate without power remain eligible under their normal bill rules.
+
 Designed for clean coexistence with:
 - [OptimalWeapons](https://github.com/ashtacore/OptimalWeapons), [OptimalPower](https://github.com/ashtacore/OptimalPower), and [OptimalHunting](https://github.com/ashtacore/OptimalHunting)
 - [FSF Complex Jobs](https://github.com/FrozenSnowFox/FSF_Complex_Jobs) (dynamically reads live `WorkGiverDef.workType`)

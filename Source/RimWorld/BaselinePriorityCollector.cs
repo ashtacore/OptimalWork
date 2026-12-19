@@ -112,7 +112,7 @@ internal static class BaselinePriorityCollector
         foreach (var thing in map.listerThings.ThingsInGroup(ThingRequestGroup.PotentialBillGiver))
         {
             if (thing is not Building_WorkTable table || table.Faction != Faction.OfPlayer ||
-                table.IsForbidden(Faction.OfPlayer))
+                table.IsForbidden(Faction.OfPlayer) || !PowerGuard.IsPoweredForBills(map, table))
             {
                 continue;
             }
