@@ -35,6 +35,50 @@ internal static class MedicalTriagePlannerTests
             "With time for either doctor, the higher-quality specialist should tend in the emergency pass.");
     }
 
+    internal static void PositiveSlackCoverageTakesPrecedenceOverSpecialistQuality()
+    {
+        var assignments = MedicalTriagePlanner.Plan([Patient(1), Patient(4)], [Doctor(2, 30), Doctor(3, 10)],
+            [Edge(2, 1, 8700), Edge(3, 1, 8800), Edge(2, 4, 8200), Edge(3, 4, 9400)]);
+
+        Program.Require(assignments.Count == 2 &&
+            assignments[0].PatientId == 1 && assignments[0].DoctorId == 3 && assignments[0].EstimatedSlackTicks == 400 &&
+            assignments[1].PatientId == 4 && assignments[1].DoctorId == 2 && assignments[1].EstimatedSlackTicks == 1000,
+            "Give A the backup and B the specialist when that is the only way both patients can receive timely care.");
+    }
+
+    internal static void SingleSlotGoesToPatientWithLessSlackDespiteLaterDeath()
+    {
+        var assignment = MedicalTriagePlanner.Plan([Patient(1, 5000), Patient(4, 6000)], [Doctor(2, 30)],
+            [Edge(2, 1, 200), Edge(2, 4, 4700)], maxMedicalWorkers: 1).Single();
+
+        Program.Require(assignment.PatientId == 4 && assignment.EstimatedSlackTicks == 500,
+            "The single slot goes to the patient with 500 ticks of slack over the patient with 4000 ticks of slack.");
+    }
+
+    internal static void DownedDoctorReleasesOnlySlotForBackupInSameCycle()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var patient = Patient(1);
+        var target = new DispatchTargetKey(DispatchTargetKind.Thing, patient.PatientId, 0, 0);
+        var primary = new DispatchOrder("primary", AutomationCategory.MedicalTriage, DispatchUrgency.Critical,
+            2, "Primary", "DoctorTendEmergency", target, patient.PatientName, "Tend bleeding", true, 100, 700);
+        Program.Require(claims.TryCreateClaim(primary, true, 100), "The primary doctor should hold the only slot.");
+        var claim = claims.GetActiveClaims().Single();
+        DoctorPatientEdge[] backupEdges = [Edge(3, 1, 1000)];
+
+        var occupied = Doctor(2, 30) with { AlreadyOnMedicalDuty = true };
+        Program.Require(MedicalTriagePlanner.Plan([patient], [occupied, Doctor(3, 10)], backupEdges,
+            maxMedicalWorkers: 1).Count == 0, "A pending primary claim would fill the staffing cap.");
+
+        // Live pawn validation supplies false when the primary doctor becomes downed.
+        Program.Require(!claims.ValidateClaimEligibility(claim, isEligible: false, currentTick: 101),
+            "The downed doctor's claim must be released.");
+        var assignment = MedicalTriagePlanner.Plan([patient], [Doctor(3, 10)], backupEdges, maxMedicalWorkers: 1).Single();
+        var backup = primary with { OrderId = "backup", PawnId = assignment.DoctorId, PawnName = assignment.DoctorName };
+        Program.Require(backup.PawnId == 3 && claims.TryCreateClaim(backup, true, 101),
+            "The backup can take the only slot and claim the same patient in the same cycle.");
+    }
+
     internal static void DownedPatientOutsideBedGetsRescueFirstThenDirectTendAfterBedDelivery()
     {
         var outside = Patient(1) with { NeedsRescueFirst = true, HasAvailableBed = true };

@@ -9,15 +9,17 @@ namespace OptimalWork.RimWorld;
 
 internal static class MedicalTriageCollector
 {
-    private const string Rescue = "DoctorRescue";
     private const string UrgentTend = "DoctorTendEmergency";
     private const string UrgentSelfTend = "DoctorTendToSelfEmergency";
     private const int ClaimLifetime = 600;
     private const int BaseTendTicks = 600;
 
     internal static void EvaluateAndQueue(
-        Map map, DispatchClaimCoordinator claims, AutomationMode mode, int maxDoctors, int tick)
+        Map map, OptimalWorkMapComponent component, AutomationMode mode, int tick)
     {
+        var claims = component.Claims;
+        claims.PruneExpired(tick);
+        int maxDoctors = MaxEmergencyDoctors;
         var occupiedDoctors = new HashSet<int>();
         var coveredPatients = new HashSet<int>();
         var pendingDoctors = new HashSet<int>();
@@ -27,18 +29,25 @@ internal static class MedicalTriageCollector
 
         foreach (var pawn in map.mapPawns.AllPawnsSpawned)
         {
-            if (pawn.CurJob is Job job && IsMedicalDuty(job))
+            if (pawn.CurJob is Job job)
             {
-                if (pawn.IsFreeColonist)
+                if (job.def == JobDefOf.Rescue && job.targetA.Thing is Pawn rescuePatient)
+                    component.TrackRescuePatient(rescuePatient, pawn);
+
+                if (IsActiveMedicalDuty(job))
+                {
                     occupiedDoctors.Add(pawn.thingIDNumber);
-                if (job.targetA.Thing is Pawn patient && (job.def != JobDefOf.Rescue || !patient.InBed()))
-                    coveredPatients.Add(patient.thingIDNumber);
+                    if (job.targetA.Thing is Pawn patient)
+                        coveredPatients.Add(patient.thingIDNumber);
+                }
             }
 
             if (IsBleedingPatient(pawn))
             {
                 bleedingPatients.Add(pawn);
                 patientsById.Add(pawn.thingIDNumber, pawn);
+                if (NeedsRescueFirst(pawn))
+                    component.TrackRescuePatient(pawn);
             }
         }
 
@@ -47,20 +56,16 @@ internal static class MedicalTriageCollector
             var order = claim.Order;
             if (order.Category == AutomationCategory.MedicalTriage)
             {
-                if (!claim.Dispatched &&
-                    (!patientsById.TryGetValue(order.Target.ThingId, out var patient) ||
-                     coveredPatients.Contains(order.Target.ThingId) || !IsCurrentAction(patient, order)))
-                {
-                    claims.ReleaseClaim(order.OrderId, false, tick);
+                var pawn = component.FindDispatchPawn(order.PawnId);
+                bool eligible = claim.Dispatched
+                    ? pawn?.CurJob is Job job && job.loadID == claim.ActiveJobId && IsActiveMedicalDuty(job)
+                    : pawn is not null && pawn.CurJob?.playerForced != true && WorkDispatchHook.CanSelectWork(pawn) &&
+                      patientsById.TryGetValue(order.Target.ThingId, out var patient) &&
+                      !coveredPatients.Contains(order.Target.ThingId) &&
+                      WorkDispatchHook.FindScannerInPass(pawn, order.WorkGiverDefName, order.AllowEmergencyPass) is { } scanner &&
+                      IsCurrentAction(patient, scanner) && WorkDispatchHook.IsMedicalWorkReady(pawn, patient, scanner, out _);
+                if (!claims.ValidateClaimEligibility(claim, eligible, tick))
                     continue;
-                }
-
-                if (order.WorkGiverDefName == Rescue &&
-                    patientsById.TryGetValue(order.Target.ThingId, out var rescued) && rescued.InBed())
-                {
-                    claims.ReleaseClaim(order.OrderId, false, tick);
-                    continue;
-                }
 
                 occupiedDoctors.Add(order.PawnId);
             }
@@ -74,16 +79,14 @@ internal static class MedicalTriageCollector
             return;
 
         var doctors = new List<DoctorCandidateSnapshot>();
+        foreach (int id in occupiedDoctors)
+            doctors.Add(new(id, "", 0, false, false, false, false, false, true));
+
         var available = new List<DoctorWork>();
         foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
         {
-            if (occupiedDoctors.Contains(pawn.thingIDNumber))
-            {
-                doctors.Add(new(pawn.thingIDNumber, pawn.LabelShort, 0, false, false, false, false, false, true));
-                continue;
-            }
-
-            if (pendingDoctors.Contains(pawn.thingIDNumber) || pawn.CurJob?.playerForced == true ||
+            if (occupiedDoctors.Contains(pawn.thingIDNumber) || pendingDoctors.Contains(pawn.thingIDNumber) ||
+                pawn.CurJob?.playerForced == true ||
                 !WorkDispatchHook.CanSelectWork(pawn))
             {
                 continue;
@@ -120,12 +123,12 @@ internal static class MedicalTriageCollector
             bool hasBed = false;
             foreach (var doctor in available)
             {
-                var scanner = doctor.SelectGiver(patient, rescueFirst, urgent, allowsSelfTend);
-                if (scanner is null || !WorkDispatchHook.IsMedicalWorkReady(doctor.Pawn, patient, scanner, out var bed))
+                var scanner = doctor.SelectReadyGiver(patient, rescueFirst, urgent, allowsSelfTend, out var bed);
+                if (scanner is null)
                     continue;
 
                 hasBed |= bed is not null;
-                edges.Add(EstimateEdge(doctor, patient, bed));
+                edges.Add(EstimateEdge(doctor, patient, bed, scanner is WorkGiver_TendSelfEmergency));
                 givers.Add((doctor.Pawn.thingIDNumber, id), scanner.def.defName);
             }
 
@@ -145,28 +148,48 @@ internal static class MedicalTriageCollector
         }
     }
 
-    internal static bool IsCurrentAction(Pawn patient, DispatchOrder order) =>
+    internal static bool IsCurrentAction(Pawn patient, WorkGiver_Scanner scanner) =>
         IsBleedingPatient(patient) && HealthAIUtility.ShouldBeTendedNowByPlayer(patient) &&
-        NeedsRescueFirst(patient) == (order.WorkGiverDefName == Rescue) &&
-        (!(order.WorkGiverDefName is UrgentTend or UrgentSelfTend) ||
+        NeedsRescueFirst(patient) == (scanner is WorkGiver_RescueDowned) &&
+        (!(scanner is WorkGiver_TendSelfEmergency || scanner.def.defName == UrgentTend) ||
          HealthAIUtility.ShouldBeTendedNowByPlayerUrgent(patient));
 
-    private static bool IsBleedingPatient(Pawn pawn) =>
+    internal static bool IsBleedingPatient(Pawn pawn) =>
         pawn.Spawned && !pawn.Dead && (pawn.IsFreeColonist || pawn.IsPrisonerOfColony ||
             (pawn.RaceProps.Animal && pawn.Faction == Faction.OfPlayer)) &&
         pawn.health?.hediffSet?.BleedRateTotal > 0.001f;
 
     private static bool NeedsRescueFirst(Pawn pawn) => pawn.IsFreeColonist && pawn.Downed && !pawn.InBed();
 
-    private static bool IsMedicalDuty(Job job) =>
-        job.def == JobDefOf.TendPatient || job.def == JobDefOf.TendEntity || job.def == JobDefOf.Rescue ||
+    private static int MaxEmergencyDoctors => LoadedModManager.GetMod<OptimalWorkMod>()?.MaxEmergencyDoctors ?? 0;
+
+    internal static bool HasMedicalStaffingCapacity(Map map, int candidatePawnId)
+    {
+        int limit = MaxEmergencyDoctors;
+        if (limit <= 0)
+            return true;
+
+        // AllPawnsSpawned contains each worker once, regardless of job or claim ownership.
+        int workers = 0;
+        foreach (var pawn in map.mapPawns.AllPawnsSpawned)
+            if (pawn.thingIDNumber != candidatePawnId && pawn.CurJob is Job job &&
+                IsActiveMedicalDuty(job) && ++workers >= limit)
+                return false;
+
+        return true;
+    }
+
+    private static bool IsActiveMedicalDuty(Job job) =>
+        (job.def == JobDefOf.Rescue && !(job.targetA.Thing is Pawn patient && patient.Spawned && patient.InBed())) ||
+        job.def == JobDefOf.TendPatient || job.def == JobDefOf.TendEntity ||
         job.def == JobDefOf.TakeWoundedPrisonerToBed || job.def == JobDefOf.TakeToBedToOperate ||
         (job.def == JobDefOf.DoBill && (job.bill is Bill_Medical || job.bill?.recipe?.IsSurgery == true));
 
     private static DispatchTargetKey Target(Pawn patient) =>
         new(DispatchTargetKind.Thing, patient.thingIDNumber, patient.Position.x, patient.Position.z);
 
-    private static DoctorPatientEdge EstimateEdge(DoctorWork doctor, Pawn patient, Building_Bed? bed)
+    private static DoctorPatientEdge EstimateEdge(
+        DoctorWork doctor, Pawn patient, Building_Bed? bed, bool medicineFree)
     {
         var start = doctor.Pawn.Position;
         var destination = bed?.Position ?? patient.Position;
@@ -179,7 +202,7 @@ internal static class MedicalTriageCollector
         }
 
         double pickupDistance = 0;
-        var medicine = HealthAIUtility.FindBestMedicine(doctor.Pawn, patient, onlyUseInventory: false);
+        var medicine = medicineFree ? null : HealthAIUtility.FindBestMedicine(doctor.Pawn, patient, onlyUseInventory: false);
         if (medicine is not null && medicine.SpawnedParentOrMe != doctor.Pawn && medicine.PositionHeld.IsValid)
         {
             var medicineCell = medicine.PositionHeld;
@@ -196,7 +219,7 @@ internal static class MedicalTriageCollector
 
     private sealed class DoctorWork
     {
-        private readonly WorkGiver_Scanner? rescue;
+        private readonly List<WorkGiver_RescueDowned> rescueGivers = new();
         private readonly WorkGiver_Scanner? humanlike;
         private readonly WorkGiver_Scanner? animal;
         private readonly WorkGiver_Scanner? self;
@@ -208,7 +231,10 @@ internal static class MedicalTriageCollector
         internal DoctorWork(Pawn pawn)
         {
             Pawn = pawn;
-            rescue = Find(Rescue);
+            if (pawn.workSettings is { EverWork: true, Initialized: true } settings)
+                foreach (var worker in settings.WorkGiversInOrderNormal)
+                    if (worker is WorkGiver_RescueDowned rescue)
+                        rescueGivers.Add(rescue);
             humanlike = Find("DoctorTendToHumanlikes");
             animal = Find("DoctorTendToAnimals");
             self = Find("DoctorTendToSelf");
@@ -229,17 +255,32 @@ internal static class MedicalTriageCollector
             Pawn.GetStatValue(StatDefOf.MedicalTendQuality), urgentEmergency is not null,
             humanlike is not null || animal is not null || urgentNormal is not null,
             urgentSelfEmergency is not null, self is not null || urgentSelfNormal is not null,
-            rescue is not null, false);
+            rescueGivers.Count > 0, false);
 
-        internal WorkGiver_Scanner? SelectGiver(Pawn patient, bool rescueFirst, bool urgent, bool allowsSelfTend)
+        internal WorkGiver_Scanner? SelectReadyGiver(
+            Pawn patient, bool rescueFirst, bool urgent, bool allowsSelfTend, out Building_Bed? bed)
         {
+            bed = null;
             if (rescueFirst)
-                return patient == Pawn ? null : rescue;
-            if (patient == Pawn)
-                return allowsSelfTend ? (urgent ? urgentSelfEmergency ?? urgentSelfNormal ?? self : self) : null;
+            {
+                if (patient != Pawn)
+                    foreach (var rescue in rescueGivers)
+                        if (WorkDispatchHook.IsMedicalWorkReady(Pawn, patient, rescue, out bed))
+                            return rescue;
 
-            var ordinary = patient.RaceProps.Humanlike ? humanlike : animal;
-            return urgent ? urgentEmergency ?? urgentNormal ?? ordinary : ordinary;
+                return null;
+            }
+
+            WorkGiver_Scanner? giver;
+            if (patient == Pawn)
+                giver = allowsSelfTend ? (urgent ? urgentSelfEmergency ?? urgentSelfNormal ?? self : self) : null;
+            else
+            {
+                var ordinary = patient.RaceProps.Humanlike ? humanlike : animal;
+                giver = urgent ? urgentEmergency ?? urgentNormal ?? ordinary : ordinary;
+            }
+
+            return giver is not null && WorkDispatchHook.IsMedicalWorkReady(Pawn, patient, giver, out bed) ? giver : null;
         }
 
         private WorkGiver_Scanner? Find(string defName, bool emergency = false) =>

@@ -53,21 +53,55 @@ public static class MedicalTriagePlanner
                 candidatesByPatient.Add((patient, candidates, bestSlack));
         }
 
-        var assignments = new List<TriageAssignment>();
-        var assignedPatients = new HashSet<int>();
-        foreach (var (patient, candidates, _) in candidatesByPatient.OrderBy(entry => entry.BestSlack)
-            .ThenBy(entry => entry.Patient.TicksUntilDeath).ThenBy(entry => entry.Patient.PatientId))
+        var ordered = candidatesByPatient.OrderBy(entry => entry.BestSlack)
+            .ThenBy(entry => entry.Patient.TicksUntilDeath).ThenBy(entry => entry.Patient.PatientId)
+            .DistinctBy(entry => entry.Patient.PatientId).ToArray();
+        var positiveEdges = ordered.ToDictionary(entry => entry.Patient.PatientId, entry => entry.Candidates
+            .Where(option => option.Slack > 0)
+            .OrderByDescending(option => option.Doctor.TendQualityScore)
+            .ThenByDescending(option => option.Slack)
+            .ThenBy(option => option.TravelTicks)
+            .ThenBy(option => option.Doctor.PawnId).ToArray());
+        int slots = maxMedicalWorkers > 0 ? maxMedicalWorkers - assignedDoctors.Count : int.MaxValue;
+        var byPatient = new Dictionary<int, Candidate>();
+        var byDoctor = new Dictionary<int, int>();
+        var fixedPatients = new HashSet<int>();
+        var visitedDoctors = new HashSet<int>();
+
+        // Augment in urgency order to preserve the highest-priority feasible patients under the cap.
+        foreach (var (patient, _, _) in ordered)
         {
-            if (maxMedicalWorkers > 0 && assignedDoctors.Count >= maxMedicalWorkers)
+            if (byPatient.Count >= slots)
                 break;
 
-            if (assignedPatients.Contains(patient.PatientId))
+            visitedDoctors.Clear();
+            TryMatch(patient.PatientId);
+        }
+
+        // Keep that coverage while giving each patient their best feasible doctor in urgency order.
+        foreach (var (patient, _, _) in ordered)
+        {
+            int patientId = patient.PatientId;
+            if (!byPatient.TryGetValue(patientId, out var previous))
                 continue;
 
-            var candidate = candidates.Where(option => !assignedDoctors.Contains(option.Doctor.PawnId))
-                .OrderByDescending(option => option.Slack > 0)
-                .ThenByDescending(option => option.Slack > 0 ? option.Doctor.TendQualityScore : 0d)
-                .ThenByDescending(option => option.Slack)
+            byDoctor.Remove(previous.Doctor.PawnId);
+            visitedDoctors.Clear();
+            TryMatch(patientId); // The previous doctor is free, so a match always exists.
+            fixedPatients.Add(patientId);
+        }
+
+        assignedDoctors.UnionWith(byDoctor.Keys);
+        foreach (var (patient, candidates, _) in ordered)
+        {
+            if (byPatient.Count >= slots)
+                break;
+            if (byPatient.ContainsKey(patient.PatientId))
+                continue;
+
+            var candidate = candidates.Where(option => option.Slack <= 0 &&
+                    !assignedDoctors.Contains(option.Doctor.PawnId))
+                .OrderByDescending(option => option.Slack)
                 .ThenBy(option => option.TravelTicks)
                 .ThenBy(option => option.Doctor.PawnId)
                 .FirstOrDefault();
@@ -75,7 +109,15 @@ public static class MedicalTriagePlanner
                 continue;
 
             assignedDoctors.Add(candidate.Doctor.PawnId);
-            assignedPatients.Add(patient.PatientId);
+            byPatient.Add(patient.PatientId, candidate);
+        }
+
+        var assignments = new List<TriageAssignment>();
+        foreach (var (patient, _, _) in ordered)
+        {
+            if (!byPatient.TryGetValue(patient.PatientId, out var candidate))
+                continue;
+
             var action = patient.NeedsRescueFirst ? PatientActionKind.RescueFirst : PatientActionKind.DirectTend;
             var urgency = patient.TicksUntilDeath <= 15000 || candidate.Slack <= 2500 ? DispatchUrgency.LifeOrDeath :
                 patient.IsUrgentBleed ? DispatchUrgency.Critical : DispatchUrgency.High;
@@ -86,6 +128,26 @@ public static class MedicalTriagePlanner
         }
 
         return assignments;
+
+        bool TryMatch(int patientId)
+        {
+            foreach (var candidate in positiveEdges[patientId])
+            {
+                int doctorId = candidate.Doctor.PawnId;
+                if (!visitedDoctors.Add(doctorId) ||
+                    (byDoctor.TryGetValue(doctorId, out int previousPatient) &&
+                     (fixedPatients.Contains(previousPatient) || !TryMatch(previousPatient))))
+                {
+                    continue;
+                }
+
+                byDoctor[doctorId] = patientId;
+                byPatient[patientId] = candidate;
+                return true;
+            }
+
+            return false;
+        }
     }
 
     private sealed record Candidate(DoctorCandidateSnapshot Doctor, int Slack, int TravelTicks, bool Emergency);

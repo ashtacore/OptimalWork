@@ -16,9 +16,13 @@ internal static class WorkDispatchHook
             return true;
 
         var component = map.GetComponent<OptimalWorkMapComponent>();
+        if (component is null)
+            return true;
+
         int tick = Find.TickManager.TicksGame;
-        var claim = component?.Claims.GetReadyClaimForPawn(pawn.thingIDNumber, __instance.emergency, tick);
-        if (component is null || claim is null)
+        component.ReplanAfterBedDelivery(tick);
+        var claim = component.Claims.GetReadyClaimForPawn(pawn.thingIDNumber, __instance.emergency, tick);
+        if (claim is null)
             return true;
 
         var order = claim.Order;
@@ -37,6 +41,8 @@ internal static class WorkDispatchHook
 
         __result = new ThinkResult(job, __instance, job.workGiverDef.tagToGive);
         component.Claims.MarkDispatched(order.OrderId, job.loadID, tick);
+        if (job.def == JobDefOf.Rescue && job.targetA.Thing is Pawn patient)
+            component.TrackRescuePatient(patient, pawn);
         return false;
     }
 
@@ -77,10 +83,16 @@ internal static class WorkDispatchHook
             Job? job;
             if (order.Category == AutomationCategory.MedicalTriage)
             {
-                job = target.Thing is Pawn patient && MedicalTriageCollector.IsCurrentAction(patient, order) &&
-                    IsMedicalWorkReady(pawn, patient, scanner, out _)
-                    ? scanner.JobOnThing(pawn, patient, forced: false)
-                    : null;
+                if (target.Thing is not Pawn patient || !MedicalTriageCollector.IsCurrentAction(patient, scanner) ||
+                    !IsMedicalWorkReady(pawn, patient, scanner, out _) ||
+                    !MedicalTriageCollector.HasMedicalStaffingCapacity(pawn.Map, pawn.thingIDNumber))
+                {
+                    return null;
+                }
+
+                job = scanner is WorkGiver_TendSelfEmergency
+                    ? scanner.NonScanJob(pawn)
+                    : scanner.JobOnThing(pawn, patient, forced: false);
             }
             else if (!IsEligibleTarget(pawn, target, scanner))
                 return null;
@@ -106,7 +118,7 @@ internal static class WorkDispatchHook
         try
         {
             return component.ResolveDispatchTarget(order.Target).Thing is Pawn patient &&
-                (order.Category != AutomationCategory.MedicalTriage || MedicalTriageCollector.IsCurrentAction(patient, order)) &&
+                (order.Category != AutomationCategory.MedicalTriage || MedicalTriageCollector.IsCurrentAction(patient, scanner)) &&
                 IsMedicalWorkReady(pawn, patient, scanner, out _);
         }
         catch (Exception exception)
@@ -122,7 +134,7 @@ internal static class WorkDispatchHook
         rescueBed = null;
         // The base scanner predicate can create a job. Only call the reviewed medical predicates.
         var type = scanner.GetType();
-        bool isRescue = type == typeof(WorkGiver_RescueDowned);
+        bool isRescue = scanner is WorkGiver_RescueDowned;
         bool isSelfTend = type == typeof(WorkGiver_TendSelf) || type == typeof(WorkGiver_TendSelfEmergency);
         if ((!isRescue && !isSelfTend && type != typeof(WorkGiver_Tend) && type != typeof(WorkGiver_TendOther) &&
              type != typeof(WorkGiver_TendOtherUrgent) && type != typeof(WorkGiver_TendOther_Humanlike) &&

@@ -19,6 +19,9 @@ internal static class WorkSelectionTracePatch
         if (component is null)
             return;
 
+        if (job.def == JobDefOf.Rescue && job.targetA.Thing is Pawn patient)
+            component.TrackRescuePatient(patient, pawn);
+
         var workGiver = job.workGiverDef;
         LocalTargetInfo target = job.targetA;
         string? targetLabel = null;

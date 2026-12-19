@@ -45,6 +45,9 @@ internal static class Program
             (nameof(MedicalTriagePlannerTests.NearbyBackupDoctorSelectedWhenDistantSpecialistCannotArriveInTime), MedicalTriagePlannerTests.NearbyBackupDoctorSelectedWhenDistantSpecialistCannotArriveInTime),
             (nameof(MedicalTriagePlannerTests.TwoDoctorsAreNeverAssignedToSamePatient), MedicalTriagePlannerTests.TwoDoctorsAreNeverAssignedToSamePatient),
             (nameof(MedicalTriagePlannerTests.SpecialistPreferredWhenBothDoctorsCanArriveWithSafeSlack), MedicalTriagePlannerTests.SpecialistPreferredWhenBothDoctorsCanArriveWithSafeSlack),
+            (nameof(MedicalTriagePlannerTests.PositiveSlackCoverageTakesPrecedenceOverSpecialistQuality), MedicalTriagePlannerTests.PositiveSlackCoverageTakesPrecedenceOverSpecialistQuality),
+            (nameof(MedicalTriagePlannerTests.SingleSlotGoesToPatientWithLessSlackDespiteLaterDeath), MedicalTriagePlannerTests.SingleSlotGoesToPatientWithLessSlackDespiteLaterDeath),
+            (nameof(MedicalTriagePlannerTests.DownedDoctorReleasesOnlySlotForBackupInSameCycle), MedicalTriagePlannerTests.DownedDoctorReleasesOnlySlotForBackupInSameCycle),
             (nameof(MedicalTriagePlannerTests.DownedPatientOutsideBedGetsRescueFirstThenDirectTendAfterBedDelivery), MedicalTriagePlannerTests.DownedPatientOutsideBedGetsRescueFirstThenDirectTendAfterBedDelivery),
             (nameof(MedicalTriagePlannerTests.SelfTendBlockedWhenPatientDisallowsSelfTend), MedicalTriagePlannerTests.SelfTendBlockedWhenPatientDisallowsSelfTend),
             (nameof(MedicalTriagePlannerTests.EmergencyDoctorCapLimitsNewAssignmentsWithoutBlockingExistingCare), MedicalTriagePlannerTests.EmergencyDoctorCapLimitsNewAssignmentsWithoutBlockingExistingCare)

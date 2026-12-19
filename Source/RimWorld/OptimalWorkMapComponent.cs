@@ -16,6 +16,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
     private readonly DispatchStatusPanel statusPanel = new();
     private readonly Dictionary<int, Thing> dispatchThingsById = new();
+    private readonly Dictionary<int, (Pawn Patient, Pawn? Rescuer)> rescuePatients = new();
     private int? dispatchThingsState;
 
     public OptimalWorkMapComponent(Map map) : base(map)
@@ -70,12 +71,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 dispatchThingsState = null;
             }
             EvaluateDispatchClaims(tick);
-            var mode = EffectivePolicy.GetEffectiveMode(AutomationCategory.MedicalTriage);
-            if (mode is AutomationMode.Recommend or AutomationMode.Auto)
-            {
-                int maxDoctors = LoadedModManager.GetMod<OptimalWorkMod>()?.MaxEmergencyDoctors ?? 0;
-                MedicalTriageCollector.EvaluateAndQueue(map, Claims, mode.Value, maxDoctors, tick);
-            }
+            ConsumeBedDeliveries();
+            EvaluateMedicalTriage(tick);
         }
 
         if (LastForecastEvaluationTick is not int forecastTick || tick - forecastTick >= ForecastIntervalTicks)
@@ -86,6 +83,62 @@ public sealed class OptimalWorkMapComponent : MapComponent
     }
 
     public override void MapComponentOnGUI() => statusPanel.Draw(map, this);
+
+    internal void TrackRescuePatient(Pawn patient, Pawn? rescuer = null)
+    {
+        if (patient.Dead || (patient.Spawned && patient.InBed()))
+            return;
+
+        int id = patient.thingIDNumber;
+        if (rescuer is not null || !rescuePatients.ContainsKey(id))
+            rescuePatients[id] = (patient, rescuer);
+    }
+
+    internal void ReplanAfterBedDelivery(int tick)
+    {
+        if (ConsumeBedDeliveries())
+            EvaluateMedicalTriage(tick);
+    }
+
+    private bool ConsumeBedDeliveries()
+    {
+        bool delivered = false;
+        foreach (var (id, (patient, rescuer)) in rescuePatients)
+        {
+            if (patient.Dead || patient.MapHeld != map)
+            {
+                rescuePatients.Remove(id);
+                continue;
+            }
+
+            if (!patient.Spawned)
+                continue; // A carried pawn is off the thing grid until delivery.
+
+            if (!patient.InBed())
+            {
+                if (!patient.Downed)
+                    rescuePatients.Remove(id);
+                continue;
+            }
+
+            // The rescue job can still own the patient reservation during its drop toil.
+            if (rescuer is not null && rescuer.CurJob is Job job && job.def == JobDefOf.Rescue &&
+                job.targetA.Thing == patient && map.reservationManager.ReservedBy(patient, rescuer, job))
+                continue;
+
+            rescuePatients.Remove(id);
+            delivered |= MedicalTriageCollector.IsBleedingPatient(patient);
+        }
+
+        return delivered;
+    }
+
+    private void EvaluateMedicalTriage(int tick)
+    {
+        var mode = EffectivePolicy.GetEffectiveMode(AutomationCategory.MedicalTriage);
+        if (mode is AutomationMode.Recommend or AutomationMode.Auto)
+            MedicalTriageCollector.EvaluateAndQueue(map, this, mode.Value, tick);
+    }
 
     internal Pawn? FindDispatchPawn(int pawnId)
     {
@@ -173,6 +226,13 @@ public sealed class OptimalWorkMapComponent : MapComponent
             if (!EmergencyInterruptPolicy.CanInterrupt(input, replacementReady))
                 continue;
 
+            if (order.Category == AutomationCategory.MedicalTriage &&
+                !MedicalTriageCollector.HasMedicalStaffingCapacity(map, order.PawnId))
+            {
+                Claims.ReleaseClaim(order.OrderId, false, tick);
+                continue;
+            }
+
             Claims.RecordInterrupt(order.PawnId, tick);
             pawn.jobs.EndCurrentJob(JobCondition.InterruptForced);
         }
@@ -244,6 +304,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
             TraceBuffer.Clear();
             Claims.Clear();
             dispatchThingsById.Clear();
+            rescuePatients.Clear();
             dispatchThingsState = null;
             PendingBaselineProposals.Clear();
             _baselineChangeTicks.Clear();
