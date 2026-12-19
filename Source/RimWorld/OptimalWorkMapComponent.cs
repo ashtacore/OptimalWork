@@ -17,6 +17,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
     private readonly DispatchStatusPanel statusPanel = new();
     private readonly FuelPowerCollector fuelPowerCollector = new();
+    private HashSet<int> criticalLoadThingIds = new();
     private readonly Dictionary<int, Thing> dispatchThingsById = new();
     private readonly Dictionary<int, (Pawn Patient, Pawn? Rescuer)> rescuePatients = new();
     private int? dispatchThingsState;
@@ -61,6 +62,16 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public int? LastForecastEvaluationTick { get; private set; }
     public FuelPowerForecast? LastFuelPowerForecast { get; private set; }
 
+    internal bool IsMarkedCriticalLoad(int thingId) => criticalLoadThingIds.Contains(thingId);
+
+    internal void ToggleCriticalLoad(int thingId)
+    {
+        if (!criticalLoadThingIds.Remove(thingId))
+            criticalLoadThingIds.Add(thingId);
+
+        LastFuelPowerForecast = null;
+    }
+
     public override void MapComponentTick()
     {
         int tick = Find.TickManager.TicksGame;
@@ -89,8 +100,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
             EvaluateBaselinePriorities(tick);
         }
 
-        if (forecastDue || urgentFuelDue)
-            LastFuelPowerForecast = fuelPowerCollector.Collect(map, tick);
+        if (forecastDue || urgentFuelDue || LastFuelPowerForecast is null)
+            LastFuelPowerForecast = fuelPowerCollector.Collect(map, this, tick);
     }
 
     public override void MapComponentOnGUI() => statusPanel.Draw(map, this);
@@ -299,6 +310,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
     {
         base.ExposeData();
         Scribe_Values.Look(ref modeOverride, "modeOverride", CategoryModeOverride.Inherit);
+        Scribe_Collections.Look(ref criticalLoadThingIds, "criticalLoadThingIds", LookMode.Value);
+        criticalLoadThingIds ??= new HashSet<int>();
 
         if (Scribe.mode is LoadSaveMode.Saving or LoadSaveMode.LoadingVars)
         {

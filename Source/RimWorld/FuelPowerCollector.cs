@@ -11,7 +11,7 @@ internal sealed class FuelPowerCollector
 {
     private Dictionary<int, FuelSample> useSamples = new();
 
-    internal FuelPowerForecast Collect(Map map, int tick)
+    internal FuelPowerForecast Collect(Map map, OptimalWorkMapComponent component, int tick)
     {
         var buildings = map.listerBuildings.allBuildingsColonist;
         var medicalRooms = new HashSet<Room>();
@@ -26,12 +26,17 @@ internal sealed class FuelPowerCollector
 
         var liveNets = map.powerNetManager.AllNetsListForReading;
         var netIds = new Dictionary<PowerNet, int>(liveNets.Count);
+        var liveFueledOutput = new Dictionary<CompPowerTrader, double>();
+        var nets = new PowerNetSnapshot[liveNets.Count];
         for (int i = 0; i < liveNets.Count; i++)
+        {
             netIds.Add(liveNets[i], i);
+            nets[i] = CollectNet(liveNets[i], i, liveFueledOutput);
+        }
 
         var criticalNets = new HashSet<int>();
         var consumers = new List<FuelConsumerSnapshot>();
-        var stocks = new Dictionary<ThingDef, double>();
+        var stocks = new Dictionary<ThingDef, int>();
         var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
         var readinessVetoes = new HashSet<int>();
         var nextSamples = new Dictionary<int, FuelSample>(useSamples.Count);
@@ -39,17 +44,20 @@ internal sealed class FuelPowerCollector
 
         foreach (var building in buildings)
         {
-            if (!building.Spawned || !IsEnabled(building))
+            if (!building.Spawned || !FlickUtility.WantsToBeOn(building))
                 continue;
 
             var power = building.GetComp<CompPowerTrader>();
             int netId = power?.PowerNet is { } net && netIds.TryGetValue(net, out int id) ? id : -1;
             var refuelable = building.GetComp<CompRefuelable>();
+            int thingId = building.thingIDNumber;
+            bool markedCritical = component.IsMarkedCriticalLoad(thingId);
+            bool brokenDown = building.GetComp<CompBreakdownable>()?.BrokenDown == true;
             bool medicalService = medicalRooms.Count > 0 && (power is not null || refuelable is not null) &&
                 ProvidesMedicalRoomService(building) &&
                 building.GetRoom() is { } room && medicalRooms.Contains(room);
-            if (medicalService && netId >= 0 && power is not null && power is not CompPowerPlant &&
-                power.Props.PowerConsumption > 0)
+            if (!brokenDown && netId >= 0 && (markedCritical ||
+                (medicalService && power is not null && power is not CompPowerPlant && power.Props.PowerConsumption > 0)))
             {
                 criticalNets.Add(netId);
             }
@@ -58,39 +66,39 @@ internal sealed class FuelPowerCollector
                 continue;
 
             var props = refuelable.Props;
-            if (props.consumeFuelOnlyWhenPowered && power?.PowerOn != true)
+            if (props.consumeFuelOnlyWhenPowered && (brokenDown || power?.PowerOn != true))
                 continue;
 
             var fuelDef = SelectFuel(map, filter, stocks, reserved);
             if (fuelDef is null)
                 continue;
 
-            int thingId = building.thingIDNumber;
             double threshold = refuelable.TargetFuelLevel * props.autoRefuelPercent;
             if (refuelable.allowAutoRefuel && refuelable.Fuel <= threshold && !refuelable.ShouldAutoRefuelNow)
                 readinessVetoes.Add(thingId);
 
-            double duty = props.consumeFuelOnlyWhenUsed
+            bool intermittent = props.consumeFuelOnlyWhenUsed || props.externalTicking;
+            double duty = intermittent
                 ? SampleDutyCycle(thingId, refuelable.Fuel, props.fuelConsumptionRate, tick, nextSamples)
                 : 1.0;
-            double ratedWatts = power is CompPowerPlant
-                ? Math.Max(power.PowerOutput, -power.Props.PowerConsumption)
-                : 0;
+            double liveWatts = power is not null ? liveFueledOutput.GetValueOrDefault(power) : 0;
+            double ratedWatts = power is CompPowerPlant ? Math.Max(0, -power.Props.PowerConsumption) : liveWatts;
+            bool directCritical = !brokenDown &&
+                (markedCritical || (medicalService && (netId < 0 || power is not CompPowerPlant)));
 
             consumers.Add(new FuelConsumerSnapshot(
                 thingId, building.LabelCap.ToString(), fuelDef.defName, building.Position.x, building.Position.z,
                 refuelable.Fuel, props.fuelCapacity, props.fuelConsumptionRate, threshold,
                 refuelable.allowAutoRefuel, true,
-                props.consumeFuelOnlyWhenUsed ? FuelConsumptionKind.UseDependent : FuelConsumptionKind.Continuous,
+                intermittent ? FuelConsumptionKind.UseDependent : FuelConsumptionKind.Continuous,
                 duty, raining && props.fuelConsumptionPerTickInRain > 0 && !map.roofGrid.Roofed(building.Position),
                 props.fuelConsumptionPerTickInRain * (double)GenDate.TicksPerDay,
-                medicalService, netId, ratedWatts));
+                directCritical, netId, ratedWatts, liveWatts, props.FuelMultiplierCurrentDifficulty, brokenDown));
         }
 
         useSamples = nextSamples;
-        var nets = new List<PowerNetSnapshot>(liveNets.Count);
-        for (int i = 0; i < liveNets.Count; i++)
-            nets.Add(CollectNet(liveNets[i], i, criticalNets.Contains(i)));
+        foreach (int netId in criticalNets)
+            nets[netId] = nets[netId] with { ServesCriticalLoad = true };
 
         var stockSnapshots = new List<FuelStockSnapshot>(stocks.Count);
         foreach (var (def, units) in stocks)
@@ -109,9 +117,6 @@ internal sealed class FuelPowerCollector
     }
 
     internal void Clear() => useSamples.Clear();
-
-    private static bool IsEnabled(Thing building) =>
-        FlickUtility.WantsToBeOn(building) && building.TryGetComp<CompBreakdownable>()?.BrokenDown != true;
 
     private static bool ProvidesMedicalRoomService(Building building)
     {
@@ -140,14 +145,16 @@ internal sealed class FuelPowerCollector
         return false;
     }
 
-    private static PowerNetSnapshot CollectNet(PowerNet net, int id, bool critical)
+    private static PowerNetSnapshot CollectNet(
+        PowerNet net, int id, Dictionary<CompPowerTrader, double> liveFueledOutput)
     {
         double nonFueled = 0;
         double fueled = 0;
         double demand = 0;
         foreach (var trader in net.powerComps)
         {
-            if (!trader.parent.Spawned || !IsEnabled(trader.parent))
+            if (!trader.parent.Spawned || !FlickUtility.WantsToBeOn(trader.parent) ||
+                trader.parent.GetComp<CompBreakdownable>()?.BrokenDown == true)
                 continue;
 
             double watts = trader.PowerOutput;
@@ -157,7 +164,10 @@ internal sealed class FuelPowerCollector
                 if (fuel is null)
                     nonFueled += watts;
                 else if (fuel.HasFuel)
+                {
                     fueled += watts;
+                    liveFueledOutput.Add(trader, watts);
+                }
             }
             else if (watts < 0)
             {
@@ -166,24 +176,24 @@ internal sealed class FuelPowerCollector
             }
         }
 
-        return new PowerNetSnapshot(id, nonFueled, fueled, demand, net.CurrentStoredEnergy(), critical);
+        return new PowerNetSnapshot(id, nonFueled, fueled, demand, net.CurrentStoredEnergy(), false);
     }
 
     private static ThingDef? SelectFuel(
         Map map,
         ThingFilter filter,
-        Dictionary<ThingDef, double> stocks,
+        Dictionary<ThingDef, int> stocks,
         HashSet<Thing> reserved)
     {
         ThingDef? selected = null;
-        double bestStock = -1;
+        int bestStock = -1;
         // A snapshot models one fuel type. Prefer the stocked alternative, with a stable tie-break.
         foreach (var def in filter.AllowedThingDefs)
         {
             if (filter.IsAlwaysDisallowedDueToSpecialFilters(def))
                 continue;
 
-            if (!stocks.TryGetValue(def, out double units))
+            if (!stocks.TryGetValue(def, out int units))
             {
                 units = 0;
                 foreach (var stack in map.listerThings.ThingsOfDef(def))

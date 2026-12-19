@@ -13,16 +13,19 @@ public static class FuelPowerForecaster
         IReadOnlyList<FuelStockSnapshot> stocks,
         double horizonHours = 24.0)
     {
-        var netsById = new Dictionary<int, PowerNetSnapshot>(nets.Count);
+        var criticalNets = new Dictionary<int, PowerNetSnapshot>();
         foreach (var net in nets)
-            netsById.Add(net.NetId, net);
+        {
+            if (net.ServesCriticalLoad)
+                criticalNets.Add(net.NetId, net);
+        }
 
-        var availableStock = new Dictionary<string, double>(StringComparer.Ordinal);
+        var availableStock = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var stock in stocks)
             AddFuel(availableStock, stock.FuelDefName, Math.Max(0, stock.AvailableUnits));
 
-        var projections = new List<ConsumerFuelProjection>(consumers.Count);
-        double horizonDays = horizonHours / HoursPerDay;
+        var lossesByNet = new Dictionary<int, List<GeneratorLoss>>();
+        var forecasts = new List<ConsumerForecast>(consumers.Count);
         foreach (var consumer in consumers)
         {
             if (!consumer.IsActive)
@@ -31,81 +34,127 @@ public static class FuelPowerForecaster
             double burn = consumer.ConsumptionKind == FuelConsumptionKind.UseDependent
                 ? consumer.DailyBurnRate * Math.Clamp(consumer.EstimatedDutyCycle, 0.0, 1.0)
                 : consumer.DailyBurnRate + (consumer.IsExposedToRain ? consumer.ExtraDailyRainBurn : 0);
-            double hours = burn > 0 ? consumer.CurrentFuel / burn * HoursPerDay : double.PositiveInfinity;
-            double deficit = Math.Max(0, burn * horizonDays - consumer.CurrentFuel);
-            bool critical = hours < horizonHours && ThreatensCriticalLoad(consumer, netsById, (horizonHours - hours) / HoursPerDay);
-            var urgency = critical && hours <= 12.0 ? DispatchUrgency.Critical
-                : critical || hours <= horizonHours ? DispatchUrgency.High
-                : DispatchUrgency.Routine;
-            string reason = critical
-                ? "Fuel will run out within the forecast horizon and jeopardize medical room service."
-                : urgency == DispatchUrgency.High
-                    ? "Fuel will run out within the forecast horizon."
-                    : "Onboard fuel covers the forecast horizon.";
+            bool emptyGenerator = consumer.CurrentFuel <= 0 && consumer.RatedPowerOutputWatts > 0 &&
+                !consumer.IsBrokenDown;
+            double hours = emptyGenerator ? 0
+                : burn > 0 ? consumer.CurrentFuel / burn * HoursPerDay
+                : double.PositiveInfinity;
+            double deficit = Math.Max(0, burn * (horizonHours / HoursPerDay) - consumer.CurrentFuel);
+            forecasts.Add(new ConsumerForecast(consumer, hours, burn, deficit,
+                consumer.IsCriticalLoad && hours < horizonHours));
 
-            projections.Add(new ConsumerFuelProjection(
-                consumer.ThingId, consumer.Label, consumer.FuelDefName, consumer.CellX, consumer.CellZ,
-                hours, burn, deficit, 0, deficit, critical, !consumer.AutoRefuelEnabled,
-                consumer.AutoRefuelEnabled && consumer.CurrentFuel <= consumer.AutoRefuelThresholdFuel,
-                urgency, reason));
+            if (hours >= horizonHours || !criticalNets.TryGetValue(consumer.PowerNetId, out var net))
+                continue;
+
+            // An empty generator can help an existing deficit, but has no live output to lose.
+            bool canRecoverPower = emptyGenerator &&
+                net.NonFueledGenerationWatts + net.FueledGenerationWatts < net.TotalDemandWatts;
+            if (consumer.LivePowerOutputWatts <= 0 && !canRecoverPower)
+                continue;
+
+            if (!lossesByNet.TryGetValue(net.NetId, out var losses))
+                lossesByNet.Add(net.NetId, losses = new List<GeneratorLoss>());
+
+            losses.Add(new GeneratorLoss(consumer.ThingId, hours, consumer.LivePowerOutputWatts));
         }
 
-        projections.Sort(static (left, right) =>
+        var powerThreats = new HashSet<int>();
+        foreach (var (netId, losses) in lossesByNet)
+            FindPowerThreats(criticalNets[netId], losses, horizonHours, powerThreats);
+
+        for (int i = 0; i < forecasts.Count; i++)
         {
-            int criticalOrder = right.IsCriticalThreat.CompareTo(left.IsCriticalThreat);
+            var forecast = forecasts[i];
+            if (!forecast.IsCritical && powerThreats.Contains(forecast.Consumer.ThingId))
+                forecasts[i] = forecast with { IsCritical = true };
+        }
+
+        forecasts.Sort(static (left, right) =>
+        {
+            int criticalOrder = right.IsCritical.CompareTo(left.IsCritical);
             if (criticalOrder != 0)
                 return criticalOrder;
             int timeOrder = left.HoursRemaining.CompareTo(right.HoursRemaining);
-            return timeOrder != 0 ? timeOrder : left.ThingId.CompareTo(right.ThingId);
+            return timeOrder != 0 ? timeOrder : left.Consumer.ThingId.CompareTo(right.Consumer.ThingId);
         });
 
-        var totalShortfall = new Dictionary<string, double>(StringComparer.Ordinal);
-        var criticalShortfall = new Dictionary<string, double>(StringComparer.Ordinal);
-        for (int i = 0; i < projections.Count; i++)
+        var projections = new List<ConsumerFuelProjection>(forecasts.Count);
+        var totalShortfall = new Dictionary<string, int>(StringComparer.Ordinal);
+        var criticalShortfall = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var forecast in forecasts)
         {
-            var projection = projections[i];
-            var fuel = projection.FuelDefName;
-            double available = availableStock.GetValueOrDefault(fuel);
-            double allocated = Math.Min(available, projection.HorizonFuelDeficit);
-            double uncovered = projection.HorizonFuelDeficit - allocated;
+            var consumer = forecast.Consumer;
+            bool critical = forecast.IsCritical;
+            var fuel = consumer.FuelDefName;
+            double fuelPerItem = consumer.FuelPerItem > 0 ? consumer.FuelPerItem : 1.0;
+            int required = (int)Math.Ceiling(forecast.Deficit / fuelPerItem);
+            int available = availableStock.GetValueOrDefault(fuel);
+            int allocated = Math.Min(available, required);
+            int uncovered = required - allocated;
 
             if (allocated > 0)
-            {
                 availableStock[fuel] = available - allocated;
-                projections[i] = projection with { AllocatedStock = allocated, UncoveredShortfall = uncovered };
-            }
 
             if (uncovered > 0)
             {
                 AddFuel(totalShortfall, fuel, uncovered);
-                if (projection.IsCriticalThreat)
+                if (critical)
                     AddFuel(criticalShortfall, fuel, uncovered);
             }
+
+            double hours = forecast.HoursRemaining;
+            var urgency = critical && hours <= 12.0 ? DispatchUrgency.Critical
+                : critical || (hours < horizonHours && uncovered > 0) ? DispatchUrgency.High
+                : DispatchUrgency.Routine;
+            string reason = critical
+                ? "Fuel is needed to maintain critical service within the forecast horizon."
+                : uncovered > 0
+                    ? "Available fuel stock cannot cover the forecast horizon."
+                    : allocated > 0
+                        ? "Available fuel stock covers the forecast horizon."
+                        : "Onboard fuel covers the forecast horizon.";
+
+            projections.Add(new ConsumerFuelProjection(
+                consumer.ThingId, consumer.Label, fuel, consumer.CellX, consumer.CellZ,
+                hours, forecast.DailyBurn, forecast.Deficit, allocated, uncovered, critical, !consumer.AutoRefuelEnabled,
+                consumer.AutoRefuelEnabled && consumer.CurrentFuel <= consumer.AutoRefuelThresholdFuel,
+                urgency, reason));
         }
 
         return new FuelPowerForecast(projections, totalShortfall, criticalShortfall);
     }
 
-    private static bool ThreatensCriticalLoad(
-        FuelConsumerSnapshot consumer,
-        Dictionary<int, PowerNetSnapshot> nets,
-        double remainingDays)
+    private static void FindPowerThreats(
+        PowerNetSnapshot net, List<GeneratorLoss> losses, double horizonHours, HashSet<int> threats)
     {
-        if (consumer.PowerNetId < 0)
-            return consumer.IsCriticalLoad;
-
-        if (consumer.RatedPowerOutputWatts <= 0 ||
-            !nets.TryGetValue(consumer.PowerNetId, out var net) || !net.ServesCriticalLoad)
+        losses.Sort(static (left, right) => left.Hour.CompareTo(right.Hour));
+        double generation = net.NonFueledGenerationWatts + net.FueledGenerationWatts;
+        double battery = net.StoredBatteryWd;
+        double hour = 0;
+        for (int i = 0; i <= losses.Count; i++)
         {
-            return false;
-        }
+            double nextHour = i < losses.Count ? losses[i].Hour : horizonHours;
+            double missingWatts = Math.Max(0, net.TotalDemandWatts - generation);
+            double drained = missingWatts * ((nextHour - hour) / HoursPerDay);
+            if (drained > battery || (drained > 0 && drained == battery && nextHour < horizonHours))
+            {
+                for (int j = 0; j < i; j++)
+                    threats.Add(losses[j].ThingId);
+                return;
+            }
 
-        double alternateGeneration = net.NonFueledGenerationWatts +
-            Math.Max(0, net.FueledGenerationWatts - consumer.RatedPowerOutputWatts);
-        double missingWatts = net.TotalDemandWatts - alternateGeneration;
-        return missingWatts > 0 && net.StoredBatteryWd < missingWatts * remainingDays;
+            battery -= drained;
+            hour = nextHour;
+            if (i < losses.Count)
+                generation -= losses[i].LiveWatts;
+        }
     }
 
-    private static void AddFuel(Dictionary<string, double> totals, string fuel, double units) =>
+    private static void AddFuel(Dictionary<string, int> totals, string fuel, int units) =>
         totals[fuel] = totals.GetValueOrDefault(fuel) + units;
+
+    private readonly record struct ConsumerForecast(
+        FuelConsumerSnapshot Consumer, double HoursRemaining, double DailyBurn, double Deficit, bool IsCritical);
+
+    private readonly record struct GeneratorLoss(int ThingId, double Hour, double LiveWatts);
 }

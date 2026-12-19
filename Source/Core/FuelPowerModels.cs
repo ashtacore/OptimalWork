@@ -22,7 +22,10 @@ public sealed record FuelConsumerSnapshot(
     double ExtraDailyRainBurn,
     bool IsCriticalLoad,
     int PowerNetId,
-    double RatedPowerOutputWatts);
+    double RatedPowerOutputWatts,
+    double LivePowerOutputWatts = 0,
+    double FuelPerItem = 1.0,
+    bool IsBrokenDown = false);
 
 public sealed record PowerNetSnapshot(
     int NetId,
@@ -32,7 +35,7 @@ public sealed record PowerNetSnapshot(
     double StoredBatteryWd,
     bool ServesCriticalLoad);
 
-public sealed record FuelStockSnapshot(string FuelDefName, double AvailableUnits);
+public sealed record FuelStockSnapshot(string FuelDefName, int AvailableUnits);
 
 public sealed record ConsumerFuelProjection(
     int ThingId,
@@ -43,8 +46,8 @@ public sealed record ConsumerFuelProjection(
     double HoursRemaining,
     double EffectiveDailyBurn,
     double HorizonFuelDeficit,
-    double AllocatedStock,
-    double UncoveredShortfall,
+    int AllocatedStock,
+    int UncoveredShortfall,
     bool IsCriticalThreat,
     bool AutoRefuelBlocked,
     bool ReadyForRefuelNow,
@@ -53,5 +56,5 @@ public sealed record ConsumerFuelProjection(
 
 public sealed record FuelPowerForecast(
     IReadOnlyList<ConsumerFuelProjection> Consumers,
-    IReadOnlyDictionary<string, double> TotalShortfallByFuel,
-    IReadOnlyDictionary<string, double> CriticalShortfallByFuel);
+    IReadOnlyDictionary<string, int> TotalShortfallByFuel,
+    IReadOnlyDictionary<string, int> CriticalShortfallByFuel);

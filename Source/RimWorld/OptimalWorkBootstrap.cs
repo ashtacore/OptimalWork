@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using RimWorld;
@@ -44,6 +45,28 @@ public static class OptimalWorkBootstrap
                 StatusMessage = "Work dispatch and selection tracing are available. Work tab controls are unavailable.";
             Log.Warning($"[OptimalWork] Work tab controls could not be initialized: {exception}");
         }
+
+        try
+        {
+            ApplyCriticalLoadGizmoPatch();
+        }
+        catch (Exception exception)
+        {
+            Log.Warning($"[OptimalWork] Critical Load gizmos could not be initialized: {exception}");
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ApplyCriticalLoadGizmoPatch()
+    {
+        RequireHarmony3();
+
+        var target = AccessTools.Method(typeof(Building), nameof(Building.GetGizmos), Type.EmptyTypes);
+        if (target is null || target.DeclaringType != typeof(Building) || target.ReturnType != typeof(IEnumerable<Gizmo>))
+            throw new MissingMethodException("Expected Building.GetGizmos() returning IEnumerable<Gizmo>.");
+
+        new Harmony(HarmonyId + ".criticalload").Patch(target,
+            postfix: new HarmonyMethod(typeof(CriticalLoadGizmoPatch), nameof(CriticalLoadGizmoPatch.Postfix)));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
