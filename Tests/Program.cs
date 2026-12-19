@@ -50,7 +50,22 @@ internal static class Program
             (nameof(MedicalTriagePlannerTests.DownedDoctorReleasesOnlySlotForBackupInSameCycle), MedicalTriagePlannerTests.DownedDoctorReleasesOnlySlotForBackupInSameCycle),
             (nameof(MedicalTriagePlannerTests.DownedPatientOutsideBedGetsRescueFirstThenDirectTendAfterBedDelivery), MedicalTriagePlannerTests.DownedPatientOutsideBedGetsRescueFirstThenDirectTendAfterBedDelivery),
             (nameof(MedicalTriagePlannerTests.SelfTendBlockedWhenPatientDisallowsSelfTend), MedicalTriagePlannerTests.SelfTendBlockedWhenPatientDisallowsSelfTend),
-            (nameof(MedicalTriagePlannerTests.EmergencyDoctorCapLimitsNewAssignmentsWithoutBlockingExistingCare), MedicalTriagePlannerTests.EmergencyDoctorCapLimitsNewAssignmentsWithoutBlockingExistingCare)
+            (nameof(MedicalTriagePlannerTests.EmergencyDoctorCapLimitsNewAssignmentsWithoutBlockingExistingCare), MedicalTriagePlannerTests.EmergencyDoctorCapLimitsNewAssignmentsWithoutBlockingExistingCare),
+            (nameof(FuelPowerForecasterTests.SingleDayBurnForecastSubtractsOnboardFuelAndAppliesRain), FuelPowerForecasterTests.SingleDayBurnForecastSubtractsOnboardFuelAndAppliesRain),
+            (nameof(FuelPowerForecasterTests.EarliestThreatenedConsumerReceivesAvailableStockFirstWithoutDoubleCounting), FuelPowerForecasterTests.EarliestThreatenedConsumerReceivesAvailableStockFirstWithoutDoubleCounting),
+            (nameof(FuelPowerForecasterTests.HospitalGeneratorSuppressedWhenAlternatePowerAndBatteriesCoverLoad), FuelPowerForecasterTests.HospitalGeneratorSuppressedWhenAlternatePowerAndBatteriesCoverLoad),
+            (nameof(FuelPowerForecasterTests.HospitalTorchOrSoleGeneratorEscalatesAsCriticalThreat), FuelPowerForecasterTests.HospitalTorchOrSoleGeneratorEscalatesAsCriticalThreat),
+            (nameof(FuelPowerForecasterTests.FlickedOffGeneratorIsIgnoredForOptimalPowerCoexistence), FuelPowerForecasterTests.FlickedOffGeneratorIsIgnoredForOptimalPowerCoexistence),
+            (nameof(FuelPowerForecasterTests.IntermittentStoveUsesDutyCycleInsteadOfFullContinuousBurn), FuelPowerForecasterTests.IntermittentStoveUsesDutyCycleInsteadOfFullContinuousBurn),
+            (nameof(FuelPowerForecasterTests.StaggeredGeneratorLossesShareOneBatteryReserve), FuelPowerForecasterTests.StaggeredGeneratorLossesShareOneBatteryReserve),
+            (nameof(FuelPowerForecasterTests.ExistingDeficitDrainsBatteryBeforeGeneratorDepletes), FuelPowerForecasterTests.ExistingDeficitDrainsBatteryBeforeGeneratorDepletes),
+            (nameof(FuelPowerForecasterTests.EmptyGeneratorDoesNotSubtractAnotherGeneratorsOutput), FuelPowerForecasterTests.EmptyGeneratorDoesNotSubtractAnotherGeneratorsOutput),
+            (nameof(FuelPowerForecasterTests.EmptySoleSourceIsCriticalWhenBatteryCannotCoverExistingDeficit), FuelPowerForecasterTests.EmptySoleSourceIsCriticalWhenBatteryCannotCoverExistingDeficit),
+            (nameof(FuelPowerForecasterTests.DryTorchesCannotShareOneWholeFuelItem), FuelPowerForecasterTests.DryTorchesCannotShareOneWholeFuelItem),
+            (nameof(FuelPowerForecasterTests.FuelPerItemConvertsReserveDemandBeforeRounding), FuelPowerForecasterTests.FuelPerItemConvertsReserveDemandBeforeRounding),
+            (nameof(FuelPowerForecasterTests.ExactHorizonFuelIsRoutineEvenWhenReadyToRefuel), FuelPowerForecasterTests.ExactHorizonFuelIsRoutineEvenWhenReadyToRefuel),
+            (nameof(FuelPowerForecasterTests.SubHorizonFuelIsHighOnlyWhenStockCannotCoverTheDeficit), FuelPowerForecasterTests.SubHorizonFuelIsHighOnlyWhenStockCannotCoverTheDeficit),
+            (nameof(FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower), FuelPowerForecasterTests.BrokenGeneratorStillNeedsFuelButRefuelingCannotRestorePower)
         ];
 
         int failures = 0;
