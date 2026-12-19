@@ -204,8 +204,8 @@ internal static class WorkDispatchHook
 
     internal static bool IsAssignedToScanner(Pawn pawn, WorkGiver_Scanner scanner, WorkTypeDef workType) =>
         pawn.workSettings is { EverWork: true, Initialized: true } settings &&
-        settings.WorkIsActive(workType) && !pawn.WorkTypeIsDisabled(workType) &&
-        !pawn.WorkTagIsDisabled(workType.workTags) && !pawn.WorkTagIsDisabled(scanner.def.workTags) &&
+        SkillRoutingPlanner.IsWorkTypeEligible(settings.WorkIsActive(workType) && !pawn.WorkTypeIsDisabled(workType),
+            pawn.WorkTagIsDisabled(workType.workTags), pawn.WorkTagIsDisabled(scanner.def.workTags)) &&
         scanner.MissingRequiredCapacity(pawn) is null;
 
     internal static bool IsEligibleTarget(

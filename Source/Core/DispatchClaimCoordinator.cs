@@ -137,9 +137,15 @@ public sealed class DispatchClaimCoordinator
         byTarget.TryGetValue(TargetIdentity(target), out var claim) && claim.Order.Category == category &&
         (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim));
 
-    public bool HasActiveClaimForPawnAndTarget(int pawnId, DispatchTargetKey target, int currentTick) =>
-        byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
-        claim.Order.PawnId == pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim));
+    public bool HasAcceptedBillClaim(int pawnId, DispatchTargetKey target, string billLoadId, int currentTick) =>
+        byTarget.TryGetValue(TargetIdentity(target), out var claim) && claim.Accepted &&
+        claim.Order.PawnId == pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim)) &&
+        (claim.Order.Category switch
+        {
+            AutomationCategory.FoodAndRecovery => claim.Order.FoodBillLoadId is { } foodBillId && foodBillId == billLoadId,
+            AutomationCategory.FuelAndPower => claim.Order.FuelBillLoadId is { } fuelBillId && fuelBillId == billLoadId,
+            _ => false
+        });
 
     public bool IsTargetClaimedByOther(DispatchTargetKey target, int pawnId, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) &&

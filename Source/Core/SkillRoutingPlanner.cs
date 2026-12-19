@@ -5,6 +5,9 @@ namespace OptimalWork.Core;
 
 public static class SkillRoutingPlanner
 {
+    internal static bool IsWorkTypeEligible(bool workTypeActive, bool workTypeTagDisabled, bool scannerTagDisabled) =>
+        workTypeActive && !workTypeTagDisabled && !scannerTagDisabled;
+
     public static bool CanRouteMinorTend(bool forced, bool selfTend, bool humanlike, bool emergency,
         float bleedRate, bool urgentCondition, bool hasMedicalClaim) =>
         !forced && !selfTend && humanlike && !emergency && bleedRate <= MedicalTriagePlanner.MinBleedingRate &&

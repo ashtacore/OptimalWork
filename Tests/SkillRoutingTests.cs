@@ -88,7 +88,9 @@ internal static class SkillRoutingTests
 
     internal static void AcceptedSupplyBillKeepsItsExpertWhileUnclaimedCookingTrains()
     {
-        var task = new ManagedSkillTask("cook meals", "Cooking", TaskStakes.LowStakes, true, 0, 20, 8, 2);
+        const string supplyBillId = "Bill_1";
+        const string otherBillId = "Bill_2";
+        var task = new ManagedSkillTask($"bill:{supplyBillId}", "Cooking", TaskStakes.LowStakes, true, 0, 20, 8, 2);
         SkillWorkerSnapshot[] workers =
         [
             new(1, "Expert cook", 15, PassionTier.None, 1.2, true, true, 1),
@@ -97,35 +99,46 @@ internal static class SkillRoutingTests
         var stove = new DispatchTargetKey(DispatchTargetKind.Thing, 42, 0, 0);
         var order = new DispatchOrder("supply-cooking", AutomationCategory.FoodAndRecovery, DispatchUrgency.Critical,
             1, "Expert cook", "CookMeals", stove with { CellX = 5, CellZ = 6 }, "Stove", "Restore meal supply",
-            false, 100, 200);
+            false, 100, 200) { FoodBillLoadId = supplyBillId };
         var claims = new DispatchClaimCoordinator();
-        SkillRoutingDecision? RouteBill(int pawnId, DispatchTargetKey target, int tick) =>
-            claims.HasActiveClaimForPawnAndTarget(pawnId, target, tick)
-                ? null : SkillRoutingPlanner.SelectWorker(task, workers, tick);
+        SkillRoutingDecision? RouteBill(int pawnId, DispatchTargetKey target, string billId, int tick) =>
+            claims.HasAcceptedBillClaim(pawnId, target, billId, tick)
+                ? null : SkillRoutingPlanner.SelectWorker(task with { TaskKey = $"bill:{billId}" }, workers, tick);
 
-        Program.Require(RouteBill(1, stove, 100) is { PreferredPawnId: 2, IsApprenticeRoute: true },
+        Program.Require(RouteBill(1, stove, supplyBillId, 100) is { PreferredPawnId: 2, IsApprenticeRoute: true },
             "Ordinary cooking should train the apprentice.");
-        Program.Require(claims.TryCreateClaim(order, false, 100) && claims.AcceptClaim(order.OrderId, 101),
+        Program.Require(claims.TryCreateClaim(order, false, 100), "Create a pending supply recommendation.");
+        Program.Require(RouteBill(1, stove, supplyBillId, 100) is { PreferredPawnId: 2, IsApprenticeRoute: true },
+            "A pending recommendation must leave skill routing in effect for the proposed bill.");
+        Program.Require(claims.AcceptClaim(order.OrderId, 101),
             "The player should be able to accept the recommended supply assignment.");
-        Program.Require(RouteBill(1, stove, 101) is null,
+        Program.Require(RouteBill(1, stove, supplyBillId, 101) is null,
             "Skill routing must let the approved cook reach vanilla bill eligibility.");
-        Program.Require(RouteBill(2, stove, 101) is { PreferredPawnId: 2, IsApprenticeRoute: true } &&
-            RouteBill(1, stove with { ThingId = 43 }, 101) is { PreferredPawnId: 2, IsApprenticeRoute: true } &&
-            RouteBill(1, stove, 200) is { PreferredPawnId: 2, IsApprenticeRoute: true },
+        Program.Require(RouteBill(1, stove, otherBillId, 101) is { PreferredPawnId: 2, IsApprenticeRoute: true },
+            "A second bill on the same stove must still route to the apprentice.");
+        Program.Require(RouteBill(2, stove, supplyBillId, 101) is { PreferredPawnId: 2, IsApprenticeRoute: true } &&
+            RouteBill(1, stove with { ThingId = 43 }, supplyBillId, 101) is { PreferredPawnId: 2, IsApprenticeRoute: true } &&
+            RouteBill(1, stove, supplyBillId, 200) is { PreferredPawnId: 2, IsApprenticeRoute: true },
             "The routing exemption must match the claim's pawn, workstation, and lifetime.");
+
+        var refinery = new DispatchTargetKey(DispatchTargetKind.Thing, 44, 0, 0);
+        var fuelOrder = new DispatchOrder("supply-fuel", AutomationCategory.FuelAndPower, DispatchUrgency.Critical,
+            1, "Expert refiner", "RefineFuel", refinery, "Refinery", "Restore fuel supply",
+            false, 200, 300) { FuelBillLoadId = supplyBillId };
+        Program.Require(claims.TryCreateClaim(fuelOrder, true, 200), "Create an auto-accepted refinery dispatch.");
+        Program.Require(claims.HasAcceptedBillClaim(1, refinery, supplyBillId, 200) &&
+            !claims.HasAcceptedBillClaim(1, refinery, otherBillId, 200),
+            "Only the assigned fuel bill should be exempt at the refinery.");
     }
 
     internal static void DisabledScannerTagExcludesWorkerButBusyEligibleBackupCounts()
     {
-        static bool IsAssigned(bool workTypeActive, bool workTypeTagDisabled, bool scannerTagDisabled) =>
-            workTypeActive && !workTypeTagDisabled && !scannerTagDisabled;
-
         var task = new ManagedSkillTask("produce drugs", "Crafting", TaskStakes.LowStakes, true, 0, 20, 8, 2);
         SkillWorkerSnapshot[] workers =
         [
             new(1, "Available crafter", 14, PassionTier.None, 1.0, true, true, 2),
             new(2, "Crafter with Intellectual disabled", 20, PassionTier.None, 1.5, true, true, 1,
-                IsAssignedToWorkType: IsAssigned(true, false, true)),
+                IsAssignedToWorkType: SkillRoutingPlanner.IsWorkTypeEligible(true, false, true)),
             new(3, "Apprentice", 5, PassionTier.Major, 0.6, true, true, 3)
         ];
 
@@ -133,7 +146,11 @@ internal static class SkillRoutingTests
             { PreferredPawnId: 3, IsApprenticeRoute: true }, "The scanner-ineligible expert must not count toward coverage.");
         Program.Require(SkillRoutingPlanner.SelectWorker(task with { Stakes = TaskStakes.HighStakes }, workers, 100) is
             { PreferredPawnId: 1 }, "The scanner-ineligible expert must not be selected even when available.");
-        workers[1] = workers[1] with { IsAssignedToWorkType = IsAssigned(true, false, false), IsAvailableNow = false };
+        workers[1] = workers[1] with
+        {
+            IsAssignedToWorkType = SkillRoutingPlanner.IsWorkTypeEligible(true, false, false),
+            IsAvailableNow = false
+        };
         Program.Require(SkillRoutingPlanner.SelectWorker(task, workers, 100) is
             { PreferredPawnId: 1, IsApprenticeRoute: false }, "A busy but scanner-eligible backup should count toward coverage.");
     }

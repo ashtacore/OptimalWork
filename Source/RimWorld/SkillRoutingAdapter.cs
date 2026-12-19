@@ -85,12 +85,17 @@ internal static class SkillRoutingAdapter
     internal static bool ShouldDeferBill(Pawn pawn, Bill bill, Thing giver, WorkGiver_DoBill scanner)
     {
         if (GetAutoComponent(giver, pawn) is not { } component ||
-            component.Claims.HasActiveClaimForPawnAndTarget(
-                pawn.thingIDNumber, new(DispatchTargetKind.Thing, giver.thingIDNumber, 0, 0), Find.TickManager.TicksGame) ||
             bill.recipe.workSkill is not { } skill || bill.PawnRestriction is not null ||
             bill is Bill_Autonomous || bill is Bill_ProductionWithUft { BoundUft: not null } ||
             bill.billStack?.billGiver is not { } billGiver || !billGiver.CurrentlyUsableForBills() ||
             FindIngredients is not { } findIngredients)
+        {
+            return false;
+        }
+
+        string billLoadId = bill.GetUniqueLoadID();
+        if (component.Claims.HasAcceptedBillClaim(pawn.thingIDNumber,
+            new(DispatchTargetKind.Thing, giver.thingIDNumber, 0, 0), billLoadId, Find.TickManager.TicksGame))
         {
             return false;
         }
@@ -136,7 +141,7 @@ internal static class SkillRoutingAdapter
             return findIngredients(bill, candidate, giver, ingredients, missing);
         }
 
-        return ShouldDefer(pawn, giver, component, scanner, $"bill:{bill.GetUniqueLoadID()}",
+        return ShouldDefer(pawn, giver, component, scanner, $"bill:{billLoadId}",
             skill, ClassifyBill(bill, giver.Map), recipe.workSkillLearnFactor > 0f, skillRange.min, skillRange.max,
             recipe.IsSurgery ? StatDefOf.MedicalSurgerySuccessChance : null, CanStartBill,
             allowLowStakesRouting: bill is not Bill_Medical { GiverPawn.IsPrisoner: true });
