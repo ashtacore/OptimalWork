@@ -17,7 +17,9 @@ public sealed class OptimalWorkSettings : ModSettings
     public bool AllowAutoDesignateHunts;
     public bool AllowAutoPrisonerTrainingBills;
 
-    public AutomationPolicy ToPolicy() => new(GlobalMode, new Dictionary<AutomationCategory, CategoryModeOverride>
+    public AutomationPolicy ToPolicy() => ToPolicy(GlobalMode);
+
+    internal AutomationPolicy ToPolicy(AutomationMode globalMode) => new(globalMode, new Dictionary<AutomationCategory, CategoryModeOverride>
     {
         [AutomationCategory.BaselinePriorities] = BaselinePriorities,
         [AutomationCategory.MedicalTriage] = MedicalTriage,

@@ -48,25 +48,9 @@ internal static class WorkTabOverlayPatch
         try
         {
             GUI.color = Color.white;
-            if (!p.WorkTypeIsDisabled(wType) &&
-                p.skills is { } skills && wType.relevantSkills is { Count: > 0 } relevantSkills)
+            if (!p.WorkTypeIsDisabled(wType))
             {
-                SkillSamples.Clear();
-                foreach (var skillDef in relevantSkills)
-                {
-                    if (skillDef is not null && skills.GetSkill(skillDef) is { } skill)
-                    {
-                        var passion = skill.passion switch
-                        {
-                            Passion.Minor => PassionTier.Minor,
-                            Passion.Major => PassionTier.Major,
-                            _ => PassionTier.None
-                        };
-                        SkillSamples.Add(new SkillSample(skill.Level, passion));
-                    }
-                }
-
-                var summary = WorkSkillCalculator.Summarize(SkillSamples);
+                var summary = BaselinePriorityCollector.SummarizeSkill(p, wType, SkillSamples);
                 if (summary.HasSkill)
                 {
                     Text.Font = GameFont.Tiny;
