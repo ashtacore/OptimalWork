@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using OptimalWork.Core;
 using RimWorld;
 using Verse;
@@ -15,6 +16,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     private CategoryModeOverride modeOverride;
     private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
     private readonly DispatchStatusPanel statusPanel = new();
+    private readonly FuelPowerCollector fuelPowerCollector = new();
     private readonly Dictionary<int, Thing> dispatchThingsById = new();
     private readonly Dictionary<int, (Pawn Patient, Pawn? Rescuer)> rescuePatients = new();
     private int? dispatchThingsState;
@@ -57,10 +59,14 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
     public int? LastUrgentEvaluationTick { get; private set; }
     public int? LastForecastEvaluationTick { get; private set; }
+    public FuelPowerForecast? LastFuelPowerForecast { get; private set; }
 
     public override void MapComponentTick()
     {
         int tick = Find.TickManager.TicksGame;
+        bool forecastDue = LastForecastEvaluationTick is not int forecastTick ||
+            tick - forecastTick >= ForecastIntervalTicks;
+        bool urgentFuelDue = false;
         if (LastUrgentEvaluationTick is not int urgentTick || tick - urgentTick >= UrgentIntervalTicks)
         {
             LastUrgentEvaluationTick = tick;
@@ -73,13 +79,18 @@ public sealed class OptimalWorkMapComponent : MapComponent
             EvaluateDispatchClaims(tick);
             ConsumeBedDeliveries();
             EvaluateMedicalTriage(tick);
+            urgentFuelDue = !forecastDue && (EffectivePolicy.IsEnabled(AutomationCategory.FuelAndPower) ||
+                LastFuelPowerForecast?.Consumers.Any(static projection => projection.IsCriticalThreat) == true);
         }
 
-        if (LastForecastEvaluationTick is not int forecastTick || tick - forecastTick >= ForecastIntervalTicks)
+        if (forecastDue)
         {
             LastForecastEvaluationTick = tick;
             EvaluateBaselinePriorities(tick);
         }
+
+        if (forecastDue || urgentFuelDue)
+            LastFuelPowerForecast = fuelPowerCollector.Collect(map, tick);
     }
 
     public override void MapComponentOnGUI() => statusPanel.Draw(map, this);
@@ -310,6 +321,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
             _baselineChangeTicks.Clear();
             LastUrgentEvaluationTick = null;
             LastForecastEvaluationTick = null;
+            LastFuelPowerForecast = null;
+            fuelPowerCollector.Clear();
         }
     }
 }
