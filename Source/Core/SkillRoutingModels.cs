@@ -14,7 +14,7 @@ public sealed record SkillWorkerSnapshot(
 public sealed record ManagedSkillTask(
     string TaskKey, string SkillDefName, TaskStakes Stakes, bool AwardsSkillXp,
     int MinSkillRequired, int MaxSkillAllowed, int BackupSkillTarget, int DesiredBackupCount,
-    bool AllowLowStakesRouting = true);
+    bool AllowLowStakesRouting = true, bool RequireApprenticeOnly = false);
 
 public readonly record struct MaterialCostSnapshot(int RequiredCount, double UnitMarketValue, int AvailableStock);
 

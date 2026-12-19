@@ -17,6 +17,8 @@ public static class OptimalWorkBootstrap
     private const string SkillRoutingHarmonyId = HarmonyId + ".skillrouting";
 
     public static bool HarmonyReady { get; }
+    public static bool SkillRoutingReady { get; private set; }
+    public static bool PrisonerTrainingGizmoReady { get; private set; }
     public static string StatusMessage { get; }
 
     static OptimalWorkBootstrap()
@@ -58,10 +60,23 @@ public static class OptimalWorkBootstrap
 
         try
         {
-            ApplySkillRoutingPatches();
+            ApplyPrisonerTrainingGizmoPatch();
+            PrisonerTrainingGizmoReady = true;
         }
         catch (Exception exception)
         {
+            PrisonerTrainingGizmoReady = false;
+            Log.Warning($"[OptimalWork] Medical training gizmos could not be initialized: {exception}");
+        }
+
+        try
+        {
+            ApplySkillRoutingPatches();
+            SkillRoutingReady = true;
+        }
+        catch (Exception exception)
+        {
+            SkillRoutingReady = false;
             Log.Warning($"[OptimalWork] Skill routing could not be initialized: {exception}");
         }
     }
@@ -142,6 +157,19 @@ public static class OptimalWorkBootstrap
 
         new Harmony(HarmonyId + ".criticalload").Patch(target,
             postfix: new HarmonyMethod(typeof(CriticalLoadGizmoPatch), nameof(CriticalLoadGizmoPatch.Postfix)));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ApplyPrisonerTrainingGizmoPatch()
+    {
+        RequireHarmony3();
+
+        var target = AccessTools.Method(typeof(Pawn), nameof(Pawn.GetGizmos), Type.EmptyTypes);
+        if (target is null || target.DeclaringType != typeof(Pawn) || target.ReturnType != typeof(IEnumerable<Gizmo>))
+            throw new MissingMethodException("Expected Pawn.GetGizmos() returning IEnumerable<Gizmo>.");
+
+        new Harmony(HarmonyId + ".prisonertraining").Patch(target,
+            postfix: new HarmonyMethod(typeof(PrisonerTrainingGizmoPatch), nameof(PrisonerTrainingGizmoPatch.Postfix)));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

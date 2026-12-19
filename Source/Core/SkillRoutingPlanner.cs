@@ -37,13 +37,15 @@ public static class SkillRoutingPlanner
             if (worker.SkillLevel >= task.BackupSkillTarget)
                 trainedWorkers++;
             if (worker.MeetsHardRequirement && worker.IsAvailableNow &&
+                (!task.RequireApprenticeOnly || worker.SkillLevel < task.BackupSkillTarget) &&
                 worker.SkillLevel >= task.MinSkillRequired && worker.SkillLevel <= task.MaxSkillAllowed)
             {
                 eligible.Add(worker);
             }
         }
 
-        bool needsTraining = !highStakes && task.AwardsSkillXp && trainedWorkers < task.DesiredBackupCount;
+        bool needsTraining = task.RequireApprenticeOnly ||
+            !highStakes && task.AwardsSkillXp && trainedWorkers < task.DesiredBackupCount;
         bool IsApprentice(SkillWorkerSnapshot worker) => needsTraining && worker.SkillLevel < task.BackupSkillTarget;
 
         eligible.Sort((left, right) =>
@@ -106,4 +108,7 @@ public static class SkillRoutingPlanner
 
     public static bool CanRouteTask(TaskStakes stakes, bool allowLowStakesRouting) =>
         stakes == TaskStakes.HighStakes || allowLowStakesRouting;
+
+    public static bool ShouldDeferWorker(ManagedSkillTask task, SkillRoutingDecision? decision, int pollingPawnId) =>
+        decision is null ? task.RequireApprenticeOnly : decision.PreferredPawnId != pollingPawnId;
 }
