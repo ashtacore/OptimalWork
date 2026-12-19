@@ -20,6 +20,8 @@ public sealed class OptimalWorkMod : Mod
     public override string SettingsCategory() => "OptimalWork";
 
     internal AutomationMode GlobalMode => settings.GlobalMode;
+    internal bool AllowEmergencyInterrupts => settings.AllowEmergencyInterrupts;
+    internal bool ShowStatusPanel => settings.ShowStatusPanel;
 
     internal AutomationPolicy GetPolicy(AutomationMode globalMode) => settings.ToPolicy(globalMode);
 
@@ -35,7 +37,7 @@ public sealed class OptimalWorkMod : Mod
             string status = OptimalWorkBootstrap.StatusMessage;
             float width = Math.Max(1f, inRect.width - 20f);
             float statusHeight = Text.CalcHeight(status, width);
-            float height = statusHeight + 10 * RowHeight + 3 * SectionGap;
+            float height = statusHeight + 12 * RowHeight + 3 * SectionGap;
             var viewRect = new Rect(0f, 0f, width, height);
             Widgets.BeginScrollView(inRect, ref scrollPosition, viewRect);
             try
@@ -57,6 +59,8 @@ public sealed class OptimalWorkMod : Mod
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic tree designations", ref settings.AllowAutoDesignateTrees);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic hunt designations", ref settings.AllowAutoDesignateHunts);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic prisoner training bills", ref settings.AllowAutoPrisonerTrainingBills);
+                    Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow emergency work interrupts", ref settings.AllowEmergencyInterrupts);
+                    Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Show dispatch status panel", ref settings.ShowStatusPanel);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Debug logging", ref settings.DebugLogging);
                 }
                 finally

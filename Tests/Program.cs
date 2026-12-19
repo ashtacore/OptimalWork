@@ -32,7 +32,13 @@ internal static class Program
             (nameof(BillDemandEvaluatorTests.TargetDemandStopsAtThePauseThreshold), BillDemandEvaluatorTests.TargetDemandStopsAtThePauseThreshold),
             (nameof(BillDemandEvaluatorTests.PausedTargetDemandReturnsAtTheResumeThreshold), BillDemandEvaluatorTests.PausedTargetDemandReturnsAtTheResumeThreshold),
             (nameof(BillDemandEvaluatorTests.SharedCampfireDemandFollowsLiveRecipeRestrictions), BillDemandEvaluatorTests.SharedCampfireDemandFollowsLiveRecipeRestrictions),
-            (nameof(BillDemandEvaluatorTests.UnrestrictedBillContributesToEachMatchingWorkType), BillDemandEvaluatorTests.UnrestrictedBillContributesToEachMatchingWorkType)
+            (nameof(BillDemandEvaluatorTests.UnrestrictedBillContributesToEachMatchingWorkType), BillDemandEvaluatorTests.UnrestrictedBillContributesToEachMatchingWorkType),
+            (nameof(DispatchClaimCoordinatorTests.ClaimPreventsDuplicatePawnAssignmentToSameTarget), DispatchClaimCoordinatorTests.ClaimPreventsDuplicatePawnAssignmentToSameTarget),
+            (nameof(DispatchClaimCoordinatorTests.ExpiredClaimReleasesTargetForFallbackPawn), DispatchClaimCoordinatorTests.ExpiredClaimReleasesTargetForFallbackPawn),
+            (nameof(DispatchClaimCoordinatorTests.SnoozedTargetBlocksImmediateReclaimUntilExpiry), DispatchClaimCoordinatorTests.SnoozedTargetBlocksImmediateReclaimUntilExpiry),
+            (nameof(DispatchClaimCoordinatorTests.EmergencyPassDoesNotDispatchOrdinaryClaim), DispatchClaimCoordinatorTests.EmergencyPassDoesNotDispatchOrdinaryClaim),
+            (nameof(DispatchClaimCoordinatorTests.InterruptPolicyBlocksPlayerForcedDraftedQueuedAndCriticalNeeds), DispatchClaimCoordinatorTests.InterruptPolicyBlocksPlayerForcedDraftedQueuedAndCriticalNeeds),
+            (nameof(DispatchClaimCoordinatorTests.InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown), DispatchClaimCoordinatorTests.InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown)
         ];
 
         int failures = 0;
