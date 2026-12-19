@@ -11,16 +11,19 @@ public sealed class OptimalWorkMod : Mod
     private const float SectionGap = 12f;
     private readonly OptimalWorkSettings settings;
     private Vector2 scrollPosition;
+    private string emergencyDoctorLimitBuffer;
 
     public OptimalWorkMod(ModContentPack content) : base(content)
     {
         settings = GetSettings<OptimalWorkSettings>();
+        emergencyDoctorLimitBuffer = settings.MaxEmergencyDoctors.ToString();
     }
 
     public override string SettingsCategory() => "OptimalWork";
 
     internal AutomationMode GlobalMode => settings.GlobalMode;
     internal bool AllowEmergencyInterrupts => settings.AllowEmergencyInterrupts;
+    internal int MaxEmergencyDoctors => settings.MaxEmergencyDoctors;
     internal bool ShowStatusPanel => settings.ShowStatusPanel;
 
     internal AutomationPolicy GetPolicy(AutomationMode globalMode) => settings.ToPolicy(globalMode);
@@ -37,7 +40,7 @@ public sealed class OptimalWorkMod : Mod
             string status = OptimalWorkBootstrap.StatusMessage;
             float width = Math.Max(1f, inRect.width - 20f);
             float statusHeight = Text.CalcHeight(status, width);
-            float height = statusHeight + 12 * RowHeight + 3 * SectionGap;
+            float height = statusHeight + 13 * RowHeight + 3 * SectionGap;
             var viewRect = new Rect(0f, 0f, width, height);
             Widgets.BeginScrollView(inRect, ref scrollPosition, viewRect);
             try
@@ -60,6 +63,8 @@ public sealed class OptimalWorkMod : Mod
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic hunt designations", ref settings.AllowAutoDesignateHunts);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic prisoner training bills", ref settings.AllowAutoPrisonerTrainingBills);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow emergency work interrupts", ref settings.AllowEmergencyInterrupts);
+                    Widgets.TextFieldNumericLabeled(listing.GetRect(RowHeight), "Maximum emergency doctors (0 = unlimited)",
+                        ref settings.MaxEmergencyDoctors, ref emergencyDoctorLimitBuffer, 0f, int.MaxValue);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Show dispatch status panel", ref settings.ShowStatusPanel);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Debug logging", ref settings.DebugLogging);
                 }

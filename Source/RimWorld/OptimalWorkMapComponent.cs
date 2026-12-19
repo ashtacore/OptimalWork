@@ -70,6 +70,12 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 dispatchThingsState = null;
             }
             EvaluateDispatchClaims(tick);
+            var mode = EffectivePolicy.GetEffectiveMode(AutomationCategory.MedicalTriage);
+            if (mode is AutomationMode.Recommend or AutomationMode.Auto)
+            {
+                int maxDoctors = LoadedModManager.GetMod<OptimalWorkMod>()?.MaxEmergencyDoctors ?? 0;
+                MedicalTriageCollector.EvaluateAndQueue(map, Claims, mode.Value, maxDoctors, tick);
+            }
         }
 
         if (LastForecastEvaluationTick is not int forecastTick || tick - forecastTick >= ForecastIntervalTicks)
