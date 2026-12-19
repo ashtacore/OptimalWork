@@ -59,7 +59,8 @@ internal static class MedicalTriageCollector
                 var pawn = component.FindDispatchPawn(order.PawnId);
                 bool eligible = claim.Dispatched
                     ? pawn?.CurJob is Job job && job.loadID == claim.ActiveJobId && IsActiveMedicalDuty(job)
-                    : pawn is not null && pawn.CurJob?.playerForced != true && WorkDispatchHook.CanSelectWork(pawn) &&
+                    : pawn is not null && !occupiedDoctors.Contains(order.PawnId) &&
+                      pawn.CurJob?.playerForced != true && WorkDispatchHook.CanSelectWork(pawn) &&
                       patientsById.TryGetValue(order.Target.ThingId, out var patient) &&
                       !coveredPatients.Contains(order.Target.ThingId) &&
                       WorkDispatchHook.FindScannerInPass(pawn, order.WorkGiverDefName, order.AllowEmergencyPass) is { } scanner &&
