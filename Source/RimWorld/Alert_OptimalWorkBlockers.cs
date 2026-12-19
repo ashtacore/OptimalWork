@@ -47,7 +47,10 @@ public sealed class Alert_OptimalWorkBlockers : Alert
             if (policy.IsEnabled(AutomationCategory.FuelAndPower))
                 AddBlockers(component.ActiveFuelAlerts);
             if (policy.IsEnabled(AutomationCategory.FoodAndRecovery))
+            {
                 AddBlockers(component.ActiveFoodAlerts);
+                AddBlockers(component.ActiveCrisisAlerts);
+            }
 
             void AddBlockers(List<ColonyBlockerAlert> source)
             {

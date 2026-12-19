@@ -32,6 +32,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public DispatchClaimCoordinator Claims { get; } = new();
     public List<ColonyBlockerAlert> ActiveFuelAlerts { get; } = new();
     public List<ColonyBlockerAlert> ActiveFoodAlerts { get; } = new();
+    public List<ColonyBlockerAlert> ActiveCrisisAlerts { get; } = new();
 
     public CategoryModeOverride ModeOverride
     {
@@ -89,10 +90,15 @@ public sealed class OptimalWorkMapComponent : MapComponent
         bool forecastDue = LastForecastEvaluationTick is not int forecastTick ||
             tick - forecastTick >= ForecastIntervalTicks;
         bool urgentFuelDue = false;
+        bool urgentCrisisDue = false;
+        bool hadActiveCrisis = ActiveCrisisAlerts.Count > 0;
         var fuelMode = GetEffectiveMode(AutomationCategory.FuelAndPower);
         var foodMode = GetEffectiveMode(AutomationCategory.FoodAndRecovery);
         if (foodMode is null)
+        {
             ActiveFoodAlerts.Clear();
+            ActiveCrisisAlerts.Clear();
+        }
         if (fuelMode is null)
             ActiveFuelAlerts.Clear();
         if (LastUrgentEvaluationTick is not int urgentTick || tick - urgentTick >= UrgentIntervalTicks)
@@ -109,6 +115,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
             EvaluateMedicalTriage(tick);
             urgentFuelDue = !forecastDue && fuelMode.HasValue &&
                 LastFuelPowerForecast?.Consumers.Any(static projection => projection.IsCriticalThreat) == true;
+            urgentCrisisDue = !forecastDue && foodMode.HasValue && (hadActiveCrisis ||
+                RecoveryCrisisDispatcher.HasBlight(map) || RecoveryCrisisDispatcher.HasThreateningWeather(map) ||
+                RecoveryCrisisDispatcher.IsSolarFlareActive(map) || RecoveryCrisisDispatcher.HasWarmFreezer(map) ||
+                Claims.GetActiveClaims().Any(c => !c.Dispatched && c.Order.CrisisActionKind is
+                    CrisisActionKind.CutBlightedPlant or CrisisActionKind.HaulSpoilingFood or CrisisActionKind.EmergencyHarvestCrop));
         }
 
         if (forecastDue)
@@ -124,8 +135,13 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 FuelSupplyChainDispatcher.EvaluateAndQueue(map, this, LastFuelPowerForecast, mode, tick);
         }
 
-        if (forecastDue && foodMode is AutomationMode food)
-            FoodSupplyChainDispatcher.EvaluateAndQueue(map, this, food, tick);
+        if (foodMode is AutomationMode food)
+        {
+            if (forecastDue || urgentCrisisDue)
+                RecoveryCrisisDispatcher.EvaluateAndQueue(map, this, food, tick);
+            if (forecastDue)
+                FoodSupplyChainDispatcher.EvaluateAndQueue(map, this, food, tick);
+        }
     }
 
     public override void MapComponentOnGUI() => statusPanel.Draw(map, this);
@@ -373,6 +389,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
             Claims.Clear();
             ActiveFuelAlerts.Clear();
             ActiveFoodAlerts.Clear();
+            ActiveCrisisAlerts.Clear();
             dispatchThingsById.Clear();
             rescuePatients.Clear();
             dispatchThingsState = null;

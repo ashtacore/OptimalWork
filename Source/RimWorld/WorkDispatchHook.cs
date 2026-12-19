@@ -119,9 +119,12 @@ internal static class WorkDispatchHook
             }
             else if (order.Category == AutomationCategory.FoodAndRecovery)
             {
-                job = target.Thing is Thing foodTarget && !order.AllowEmergencyPass
-                    ? FoodSupplyChainDispatcher.TryGetJob(pawn, foodTarget, order, scanner, component)
-                    : null;
+                if (order.AllowEmergencyPass || target.Thing is not Thing foodTarget)
+                    return null;
+
+                job = order.CrisisActionKind is { } kind
+                    ? RecoveryCrisisDispatcher.TryGetJob(pawn, foodTarget, kind, scanner)
+                    : FoodSupplyChainDispatcher.TryGetJob(pawn, foodTarget, order, scanner, component);
             }
             else if (!IsEligibleTarget(pawn, target, scanner))
                 return null;

@@ -1,0 +1,22 @@
+using System.Collections.Generic;
+
+namespace OptimalWork.Core;
+
+public enum CrisisActionKind { CutBlightedPlant = 0, HaulSpoilingFood = 1, EmergencyHarvestCrop = 2, HaulExposedItem = 3 }
+
+public sealed record ExposedItemSnapshot(
+    int ThingId, string Label, int CellX, int CellZ, double MarketValue, double DeteriorationPerDay,
+    double HoursUntilRot, bool IsUnroofed, bool IsInWarmFreezer, bool HasValidStorageDestination, bool IsCriticalSupply);
+
+public sealed record CrisisPlantSnapshot(
+    int ThingId, string Label, int CellX, int CellZ, bool IsBlighted, bool IsHarvestableNow,
+    bool ThreatenedByWeather, double EstimatedYieldValue);
+
+public sealed record CrisisWorkerSnapshot(
+    int PawnId, string PawnName, int CellX, int CellZ, bool CanHaul, bool CanCutBlight, bool CanHarvest);
+
+public sealed record CrisisAction(
+    CrisisActionKind ActionKind, int WorkerPawnId, string WorkerName, int TargetThingId, int CellX, int CellZ,
+    string TargetLabel, double PriorityScore, DispatchUrgency Urgency, string Reason);
+
+public sealed record RecoveryCrisisPlan(IReadOnlyList<CrisisAction> Actions, IReadOnlyList<ColonyBlockerAlert> Alerts);
