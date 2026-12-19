@@ -1,0 +1,19 @@
+namespace OptimalWork.Core;
+
+public enum TaskStakes { LowStakes = 0, HighStakes = 1 }
+
+public readonly record struct TaskStakesInput(
+    bool HasCompQuality, bool IsColonistCriticalSurgery, bool IsScarceOrganHarvest,
+    bool UsesRareMaterial, bool AwardsSkillXp, bool IsDeconstruction);
+
+public sealed record SkillWorkerSnapshot(
+    int PawnId, string PawnName, int SkillLevel, PassionTier Passion, double EffectivenessScore,
+    bool MeetsHardRequirement, bool IsAvailableNow, double DistanceToTarget);
+
+public sealed record ManagedSkillTask(
+    string TaskKey, string SkillDefName, TaskStakes Stakes, bool AwardsSkillXp,
+    int MinSkillRequired, int MaxSkillAllowed, int BackupSkillTarget, int DesiredBackupCount);
+
+public sealed record SkillRoutingDecision(
+    string TaskKey, int PreferredPawnId, string PreferredPawnName, bool IsApprenticeRoute,
+    string Reason, int GuardExpiresTick);

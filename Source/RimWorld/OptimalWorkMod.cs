@@ -12,11 +12,15 @@ public sealed class OptimalWorkMod : Mod
     private readonly OptimalWorkSettings settings;
     private Vector2 scrollPosition;
     private string emergencyDoctorLimitBuffer;
+    private string backupSkillTargetBuffer;
+    private string desiredBackupCountBuffer;
 
     public OptimalWorkMod(ModContentPack content) : base(content)
     {
         settings = GetSettings<OptimalWorkSettings>();
         emergencyDoctorLimitBuffer = settings.MaxEmergencyDoctors.ToString();
+        backupSkillTargetBuffer = settings.BackupSkillTarget.ToString();
+        desiredBackupCountBuffer = settings.DesiredBackupCount.ToString();
     }
 
     public override string SettingsCategory() => "OptimalWork";
@@ -26,6 +30,8 @@ public sealed class OptimalWorkMod : Mod
     internal bool AllowAutoDesignateHunts => settings.AllowAutoDesignateHunts;
     internal bool AllowAutoDesignateTrees => settings.AllowAutoDesignateTrees;
     internal int MaxEmergencyDoctors => settings.MaxEmergencyDoctors;
+    internal int BackupSkillTarget => Math.Clamp(settings.BackupSkillTarget, 4, 16);
+    internal int DesiredBackupCount => Math.Clamp(settings.DesiredBackupCount, 1, 4);
     internal bool ShowStatusPanel => settings.ShowStatusPanel;
 
     internal AutomationMode? GetEffectiveMode(AutomationMode globalMode, AutomationCategory category) =>
@@ -45,7 +51,7 @@ public sealed class OptimalWorkMod : Mod
             string status = OptimalWorkBootstrap.StatusMessage;
             float width = Math.Max(1f, inRect.width - 20f);
             float statusHeight = Text.CalcHeight(status, width);
-            float height = statusHeight + 13 * RowHeight + 3 * SectionGap;
+            float height = statusHeight + 15 * RowHeight + 3 * SectionGap;
             var viewRect = new Rect(0f, 0f, width, height);
             Widgets.BeginScrollView(inRect, ref scrollPosition, viewRect);
             try
@@ -63,6 +69,10 @@ public sealed class OptimalWorkMod : Mod
                     DrawMode(listing, "Fuel and power", ref settings.FuelAndPower);
                     DrawMode(listing, "Food and recovery", ref settings.FoodAndRecovery);
                     DrawMode(listing, "Skill and training", ref settings.SkillAndTraining);
+                    Widgets.TextFieldNumericLabeled(listing.GetRect(RowHeight), "Backup skill target (4–16)",
+                        ref settings.BackupSkillTarget, ref backupSkillTargetBuffer, 4f, 16f);
+                    Widgets.TextFieldNumericLabeled(listing.GetRect(RowHeight), "Desired skilled backups (1–4)",
+                        ref settings.DesiredBackupCount, ref desiredBackupCountBuffer, 1f, 4f);
                     listing.Gap(SectionGap);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic tree designations", ref settings.AllowAutoDesignateTrees);
                     Widgets.CheckboxLabeled(listing.GetRect(RowHeight), "Allow automatic hunt designations", ref settings.AllowAutoDesignateHunts);

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using OptimalWork.Core;
 using Verse;
@@ -18,6 +19,8 @@ public sealed class OptimalWorkSettings : ModSettings
     public bool AllowAutoPrisonerTrainingBills;
     public bool AllowEmergencyInterrupts;
     public int MaxEmergencyDoctors;
+    public int BackupSkillTarget = 8;
+    public int DesiredBackupCount = 2;
     public bool ShowStatusPanel = true;
 
     public AutomationPolicy ToPolicy() => ToPolicy(GlobalMode);
@@ -57,6 +60,10 @@ public sealed class OptimalWorkSettings : ModSettings
         Scribe_Values.Look(ref AllowAutoPrisonerTrainingBills, "allowAutoPrisonerTrainingBills", false);
         Scribe_Values.Look(ref AllowEmergencyInterrupts, "allowEmergencyInterrupts", false);
         Scribe_Values.Look(ref MaxEmergencyDoctors, "maxEmergencyDoctors", 0);
+        Scribe_Values.Look(ref BackupSkillTarget, "backupSkillTarget", 8);
+        Scribe_Values.Look(ref DesiredBackupCount, "desiredBackupCount", 2);
+        BackupSkillTarget = Math.Clamp(BackupSkillTarget, 4, 16);
+        DesiredBackupCount = Math.Clamp(DesiredBackupCount, 1, 4);
         Scribe_Values.Look(ref ShowStatusPanel, "showStatusPanel", true);
     }
 }

@@ -8,6 +8,11 @@ internal static class Program
     {
         (string Name, Action Run)[] tests =
         [
+            (nameof(SkillRoutingTests.QualityFurnitureAndScarceOrganHarvestClassifyAsHighStakes), SkillRoutingTests.QualityFurnitureAndScarceOrganHarvestClassifyAsHighStakes),
+            (nameof(SkillRoutingTests.CheapWallsAndDeconstructionClassifyAsLowStakes), SkillRoutingTests.CheapWallsAndDeconstructionClassifyAsLowStakes),
+            (nameof(SkillRoutingTests.HighStakesRoutesToBestSpecialistWhileLowStakesRoutesToPassionateApprentice), SkillRoutingTests.HighStakesRoutesToBestSpecialistWhileLowStakesRoutesToPassionateApprentice),
+            (nameof(SkillRoutingTests.ApprenticeRoutingStopsOnceBackupSkillTargetCoverageIsMet), SkillRoutingTests.ApprenticeRoutingStopsOnceBackupSkillTargetCoverageIsMet),
+            (nameof(SkillRoutingTests.AntiBypassGuardDefersWrongPawnUnderBothPollingOrdersAndFallsBackOnExpiryOrUnavailability), SkillRoutingTests.AntiBypassGuardDefersWrongPawnUnderBothPollingOrdersAndFallsBackOnExpiryOrUnavailability),
             (nameof(RecoveryCrisisPlannerTests.DeterioratingMedicineAndRottingMealsOutrankOutdoorStoneChunks), RecoveryCrisisPlannerTests.DeterioratingMedicineAndRottingMealsOutrankOutdoorStoneChunks),
             (nameof(RecoveryCrisisPlannerTests.BlightedPlantsTakePriorityOverRoutinePerishableHauling), RecoveryCrisisPlannerTests.BlightedPlantsTakePriorityOverRoutinePerishableHauling),
             (nameof(RecoveryCrisisPlannerTests.ColdSnapElevatesHarvestableOutdoorCropsBeforeTheyDie), RecoveryCrisisPlannerTests.ColdSnapElevatesHarvestableOutdoorCropsBeforeTheyDie),

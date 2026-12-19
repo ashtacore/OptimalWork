@@ -30,6 +30,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public PriorityLockStore PriorityLocks { get; } = new();
     public List<WorkPriorityProposal> PendingBaselineProposals { get; } = new();
     public DispatchClaimCoordinator Claims { get; } = new();
+    public AntiBypassGuard SkillGuards { get; } = new();
+    internal Dictionary<string, int> SkillRoutingRetryTicks { get; } = new();
     public List<ColonyBlockerAlert> ActiveFuelAlerts { get; } = new();
     public List<ColonyBlockerAlert> ActiveFoodAlerts { get; } = new();
     public List<ColonyBlockerAlert> ActiveCrisisAlerts { get; } = new();
@@ -104,6 +106,12 @@ public sealed class OptimalWorkMapComponent : MapComponent
         if (LastUrgentEvaluationTick is not int urgentTick || tick - urgentTick >= UrgentIntervalTicks)
         {
             LastUrgentEvaluationTick = tick;
+            SkillGuards.PruneExpired(tick);
+            foreach (var (taskKey, retryTick) in SkillRoutingRetryTicks)
+            {
+                if (tick >= retryTick)
+                    SkillRoutingRetryTicks.Remove(taskKey);
+            }
             if (dispatchThingsState is int state &&
                 state != map.listerThings.StateHashOfGroup(ThingRequestGroup.Everything))
             {
@@ -369,6 +377,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public override void ExposeData()
     {
         base.ExposeData();
+        if (Scribe.mode == LoadSaveMode.LoadingVars)
+        {
+            SkillGuards.Clear();
+            SkillRoutingRetryTicks.Clear();
+        }
         Scribe_Values.Look(ref modeOverride, "modeOverride", CategoryModeOverride.Inherit);
         Scribe_Collections.Look(ref criticalLoadThingIds, "criticalLoadThingIds", LookMode.Value);
         criticalLoadThingIds ??= new HashSet<int>();
