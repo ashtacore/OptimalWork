@@ -8,6 +8,10 @@ internal static class Program
     {
         (string Name, Action Run)[] tests =
         [
+            (nameof(GuardrailAndProfilingTests.StressShiftsTravelCostWithoutDisqualifyingWorkers), GuardrailAndProfilingTests.StressShiftsTravelCostWithoutDisqualifyingWorkers),
+            (nameof(GuardrailAndProfilingTests.LocalWorkersWinWithAdequateRoleCoverage), GuardrailAndProfilingTests.LocalWorkersWinWithAdequateRoleCoverage),
+            (nameof(GuardrailAndProfilingTests.ProfilerEvictsOldSamplesAndResetsBothCycles), GuardrailAndProfilingTests.ProfilerEvictsOldSamplesAndResetsBothCycles),
+            (nameof(GuardrailAndProfilingTests.FortyColonistsProduceDeterministicPlansWithinTickBudget), GuardrailAndProfilingTests.FortyColonistsProduceDeterministicPlansWithinTickBudget),
             (nameof(PrisonerMedicalTrainingTests.PracticeRequiresOptInAndQueuesOnlyOneOperation), PrisonerMedicalTrainingTests.PracticeRequiresOptInAndQueuesOnlyOneOperation),
             (nameof(PrisonerMedicalTrainingTests.PracticeRequiresOperationSpecificReserves), PrisonerMedicalTrainingTests.PracticeRequiresOperationSpecificReserves),
             (nameof(PrisonerMedicalTrainingTests.PendingOperationsRecheckLiveStopConditions), PrisonerMedicalTrainingTests.PendingOperationsRecheckLiveStopConditions),

@@ -38,7 +38,22 @@ internal static class FuelSupplyChainDispatcher
     {
         var alerts = component.ActiveFuelAlerts;
         alerts.Clear();
-        var consumers = forecast.Consumers.ToDictionary(static p => p.ThingId);
+        var consumers = new Dictionary<int, ConsumerFuelProjection>(forecast.Consumers.Count);
+        var sampledConsumers = new ConsumerFuelProjection[forecast.Consumers.Count];
+        for (int i = 0; i < sampledConsumers.Length; i++)
+        {
+            var projection = forecast.Consumers[i];
+            if (projection.ReadyForRefuelNow && !projection.AutoRefuelBlocked &&
+                (projection.IsCriticalThreat || projection.Urgency >= DispatchUrgency.High))
+            {
+                var cell = new IntVec3(projection.CellX, 0, projection.CellZ);
+                var stress = WorkerGuardrailSampler.SampleEnvironmentStress(map, cell);
+                if (stress.HasStress)
+                    projection = projection with { EnvironmentStress = stress };
+            }
+            sampledConsumers[i] = projection;
+            consumers.Add(projection.ThingId, projection);
+        }
 
         bool allowDesignation = mode == AutomationMode.Auto &&
             LoadedModManager.GetMod<OptimalWorkMod>()?.AllowAutoDesignateTrees == true;
@@ -103,7 +118,7 @@ internal static class FuelSupplyChainDispatcher
             scanners.Add(id, givers);
             workers.Add(new(id, pawn.LabelShort, pawn.Position.x, pawn.Position.z,
                 givers.Any(static g => g is WorkGiver_Refuel), givers.Any(static g => g is WorkGiver_PlantsCut),
-                givers.Any(static g => g is WorkGiver_DoBill)));
+                givers.Any(static g => g is WorkGiver_DoBill), WorkerGuardrailSampler.SampleMoodRisk(pawn)));
         }
 
         var assignments = new Dictionary<(FuelChainActionKind, int, int, string), WorkGiver_Scanner?>();
@@ -114,7 +129,7 @@ internal static class FuelSupplyChainDispatcher
         var refineries = CollectRefineries(map, shortfallFuels, targets, pawns, scanners, reservedFuel,
             (pawn, table, scanner) => CanUseTarget(pawn, table) &&
                 WorkDispatchHook.IsEligibleTarget(pawns[pawn], table, scanner, checkShouldSkip: false), billScanners);
-        var plan = FuelSupplyChainPlanner.Plan(forecast, trees, refineries, workers, allowDesignation,
+        var plan = FuelSupplyChainPlanner.Plan(forecast with { Consumers = sampledConsumers }, trees, refineries, workers, allowDesignation,
             refineries.Any(r => r.IngredientsByWorker.Values.Any(items => items.Any(i => i.NutritionPerUnit > 0)))
                 ? SurplusFoodNutrition(map) : 0,
             CanAssign, woodFuels, (pawn, target) => refillSources.GetValueOrDefault((pawn, target)),
@@ -399,7 +414,8 @@ internal static class FuelSupplyChainDispatcher
                 return;
 
             targets.Add(tree.thingIDNumber, tree);
-            trees.Add(new(tree.thingIDNumber, tree.LabelCap.ToString(), tree.Position.x, tree.Position.z, estimatedYield, marked)
+            trees.Add(new(tree.thingIDNumber, tree.LabelCap.ToString(), tree.Position.x, tree.Position.z, estimatedYield, marked,
+                WorkerGuardrailSampler.SampleEnvironmentStress(map, tree.Position))
                 { FuelDefName = output.defName });
         }
     }

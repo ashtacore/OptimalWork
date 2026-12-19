@@ -6,7 +6,8 @@ public enum CrisisActionKind { CutBlightedPlant = 0, HaulSpoilingFood = 1, Emerg
 
 public sealed record ExposedItemSnapshot(
     int ThingId, string Label, int CellX, int CellZ, double MarketValue, double DeteriorationPerDay,
-    double HoursUntilRot, bool IsUnroofed, bool IsInWarmFreezer, bool HasValidStorageDestination, bool IsCriticalSupply)
+    double HoursUntilRot, bool IsUnroofed, bool IsInWarmFreezer, bool HasValidStorageDestination, bool IsCriticalSupply,
+    TaskEnvironmentStress EnvironmentStress = default)
 {
     public ColdStoragePriorities? ColdStoragePriorities { get; init; }
 }
@@ -18,10 +19,11 @@ public readonly record struct ColdStoragePriorities(int BestColdPriority, int Be
 
 public sealed record CrisisPlantSnapshot(
     int ThingId, string Label, int CellX, int CellZ, bool IsBlighted, bool IsHarvestableNow,
-    bool ThreatenedByWeather, double EstimatedYieldValue);
+    bool ThreatenedByWeather, double EstimatedYieldValue, TaskEnvironmentStress EnvironmentStress = default);
 
 public sealed record CrisisWorkerSnapshot(
-    int PawnId, string PawnName, int CellX, int CellZ, bool CanHaul, bool CanCutBlight, bool CanHarvest);
+    int PawnId, string PawnName, int CellX, int CellZ, bool CanHaul, bool CanCutBlight, bool CanHarvest,
+    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable);
 
 public sealed record CrisisAction(
     CrisisActionKind ActionKind, int WorkerPawnId, string WorkerName, int TargetThingId, int CellX, int CellZ,

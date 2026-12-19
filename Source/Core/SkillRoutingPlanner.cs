@@ -48,6 +48,13 @@ public static class SkillRoutingPlanner
             !highStakes && task.AwardsSkillXp && trainedWorkers < task.DesiredBackupCount;
         bool IsApprentice(SkillWorkerSnapshot worker) => needsTraining && worker.SkillLevel < task.BackupSkillTarget;
 
+        long TravelCost(SkillWorkerSnapshot worker) => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
+            (long)Math.Sqrt(Math.Max(0, worker.DistanceToTarget)), worker.MoodRisk, task.EnvironmentStress);
+
+        // A local apprentice can make up one skill level after passion and learning rate tie.
+        int ApprenticeSkillRank(SkillWorkerSnapshot worker) =>
+            2 * worker.SkillLevel + (TravelCost(worker) <= WorkerGuardrailScorer.LocalityRadius ? 3 : 0);
+
         eligible.Sort((left, right) =>
         {
             bool leftApprentice = IsApprentice(left);
@@ -63,10 +70,13 @@ public static class SkillRoutingPlanner
                 int byLearningRate = right.LearningRateFactor.CompareTo(left.LearningRateFactor);
                 if (byLearningRate != 0)
                     return byLearningRate;
+                int byLocalSkill = ApprenticeSkillRank(right).CompareTo(ApprenticeSkillRank(left));
+                if (byLocalSkill != 0)
+                    return byLocalSkill;
             }
-            else if (!highStakes)
+            if (!highStakes || leftApprentice)
             {
-                int byDistance = left.DistanceToTarget.CompareTo(right.DistanceToTarget);
+                int byDistance = TravelCost(left).CompareTo(TravelCost(right));
                 if (byDistance != 0)
                     return byDistance;
             }

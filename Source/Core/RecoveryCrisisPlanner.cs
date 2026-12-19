@@ -29,7 +29,7 @@ public static class RecoveryCrisisPlanner
         var usedTargets = new HashSet<int>();
 
         foreach (var plant in plants.Where(p => p.IsBlighted).OrderBy(p => p.ThingId))
-            Assign(CrisisActionKind.CutBlightedPlant, plant.ThingId, plant.Label, plant.CellX, plant.CellZ,
+            Assign(CrisisActionKind.CutBlightedPlant, plant.ThingId, plant.Label, plant.CellX, plant.CellZ, plant.EnvironmentStress,
                 0, DispatchUrgency.Critical, "Cut blighted plant before infection spreads");
 
         foreach (var item in items.Where(IsSpoilingInFreezer).OrderBy(i => i.HoursUntilRot).ThenBy(i => i.ThingId))
@@ -40,7 +40,7 @@ public static class RecoveryCrisisPlanner
                     $"{item.Label} will spoil in {item.HoursUntilRot:0.#} hours. Raise the cold storage priority or restore cooling.",
                     critical, item.ThingId));
             else if (item.HasValidStorageDestination)
-                Assign(CrisisActionKind.HaulSpoilingFood, item.ThingId, item.Label, item.CellX, item.CellZ,
+                Assign(CrisisActionKind.HaulSpoilingFood, item.ThingId, item.Label, item.CellX, item.CellZ, item.EnvironmentStress,
                     ComputeAvoidableLossScore(item), critical ? DispatchUrgency.Critical : DispatchUrgency.High,
                     "Move spoiling food to cold storage");
             else
@@ -52,24 +52,27 @@ public static class RecoveryCrisisPlanner
         if (coldSnapOrToxicFalloutActive)
             foreach (var plant in plants.Where(p => p.IsHarvestableNow && p.ThreatenedByWeather && !p.IsBlighted)
                          .OrderByDescending(p => p.EstimatedYieldValue).ThenBy(p => p.ThingId))
-                Assign(CrisisActionKind.EmergencyHarvestCrop, plant.ThingId, plant.Label, plant.CellX, plant.CellZ,
+                Assign(CrisisActionKind.EmergencyHarvestCrop, plant.ThingId, plant.Label, plant.CellX, plant.CellZ, plant.EnvironmentStress,
                     plant.EstimatedYieldValue, DispatchUrgency.High, "Harvest outdoor crop before weather damages it");
 
         foreach (var (item, score) in items.Where(i => i.HasValidStorageDestination && !IsSpoilingInFreezer(i))
                      .Select(i => (Item: i, Score: ComputeAvoidableLossScore(i))).Where(pair => pair.Score >= MinimumRecoveryScore)
                      .OrderByDescending(pair => pair.Score).ThenBy(pair => pair.Item.ThingId))
-            Assign(CrisisActionKind.HaulExposedItem, item.ThingId, item.Label, item.CellX, item.CellZ,
+            Assign(CrisisActionKind.HaulExposedItem, item.ThingId, item.Label, item.CellX, item.CellZ, item.EnvironmentStress,
                 score, DispatchUrgency.High, "Recover exposed goods before they lose value");
 
         return new(actions, alerts);
 
-        void Assign(CrisisActionKind kind, int id, string label, int x, int z, double score, DispatchUrgency urgency, string reason)
+        void Assign(CrisisActionKind kind, int id, string label, int x, int z, TaskEnvironmentStress stress,
+            double score, DispatchUrgency urgency, string reason)
         {
             if (actions.Count >= maxActions || usedTargets.Contains(id))
                 return;
 
             foreach (var worker in workers.Where(w => !usedPawns.Contains(w.PawnId) && CanPerform(w, kind))
-                         .OrderBy(w => Math.Abs((long)w.CellX - x) + Math.Abs((long)w.CellZ - z)).ThenBy(w => w.PawnId))
+                         .OrderBy(w => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
+                             WorkerGuardrailScorer.ManhattanDistance(w.CellX, w.CellZ, x, z), w.MoodRisk, stress))
+                         .ThenBy(w => w.PawnId))
             {
                 if (canAssign?.Invoke(kind, worker.PawnId, id) == false)
                     continue;

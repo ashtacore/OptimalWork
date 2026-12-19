@@ -249,7 +249,8 @@ internal static class SkillRoutingAdapter
         var mod = LoadedModManager.GetMod<OptimalWorkMod>();
         var task = new ManagedSkillTask(key, skill.defName, stakes, awardsXp, minSkill, maxSkill,
             mod.ResolveBackupSkillTarget(workType.defName), mod.DesiredBackupCount, allowLowStakesRouting,
-            requireApprenticeOnly);
+            requireApprenticeOnly,
+            stakes == TaskStakes.LowStakes ? WorkerGuardrailSampler.SampleEnvironmentStress(target.Map, target.Position) : default);
         if (requireApprenticeOnly && (pawn.skills?.GetSkill(skill) is not { TotallyDisabled: false } pollingSkill ||
             pollingSkill.Level < minSkill || pollingSkill.Level > maxSkill || pollingSkill.Level >= task.BackupSkillTarget))
         {
@@ -278,7 +279,8 @@ internal static class SkillRoutingAdapter
                 DistanceToTarget: (candidate.Position - target.Position).LengthHorizontalSquared,
                 IsAssignedToWorkType: assigned,
                 LearningRateFactor: available && awardsXp && stakes == TaskStakes.LowStakes &&
-                    record.Level < task.BackupSkillTarget ? record.LearnRateFactor(false) : 1.0));
+                    record.Level < task.BackupSkillTarget ? record.LearnRateFactor(false) : 1.0,
+                MoodRisk: available && stakes == TaskStakes.LowStakes ? WorkerGuardrailSampler.SampleMoodRisk(candidate) : MoodRiskLevel.Stable));
         }
 
         var decision = SkillRoutingPlanner.SelectVerifiedWorker(task, workers, tick,

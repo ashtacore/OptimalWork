@@ -78,7 +78,7 @@ public static class FuelSupplyChainPlanner
                 (consumer.IsCriticalThreat || consumer.Urgency >= DispatchUrgency.High))
             {
                 var target = consumer.ThingId;
-                foreach (var worker in OrderedWorkers(consumer.CellX, consumer.CellZ))
+                foreach (var worker in OrderedWorkers(consumer.CellX, consumer.CellZ, consumer.EnvironmentStress))
                 {
                     if (!worker.CanRefuel || !CanAssign(FuelChainActionKind.RefuelDevice, worker.PawnId, target, fuel))
                         continue;
@@ -143,7 +143,8 @@ public static class FuelSupplyChainPlanner
 
                     var worker = eligible.Where(w => !usedWorkers.Contains(w.PawnId) &&
                             CanAssign(FuelChainActionKind.CutMarkedTree, w.PawnId, tree.ThingId, fuel))
-                        .OrderBy(w => Distance(w.CellX, w.CellZ, tree.CellX, tree.CellZ))
+                        .OrderBy(w => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
+                            Distance(w.CellX, w.CellZ, tree.CellX, tree.CellZ), w.MoodRisk, tree.EnvironmentStress))
                         .ThenBy(static w => w.PawnId).FirstOrDefault();
                     if (worker is not null)
                         Add(consumer, FuelChainActionKind.CutMarkedTree, worker, tree.ThingId, tree.CellX, tree.CellZ, tree.Label);
@@ -160,7 +161,7 @@ public static class FuelSupplyChainPlanner
                 {
                     foreach (var tree in candidates.Where(static t => !t.IsMarkedForCut))
                     {
-                        var worker = OrderedWorkers(tree.CellX, tree.CellZ).FirstOrDefault(w => w.CanCutPlants &&
+                        var worker = OrderedWorkers(tree.CellX, tree.CellZ, tree.EnvironmentStress).FirstOrDefault(w => w.CanCutPlants &&
                             CanAssign(FuelChainActionKind.AutoDesignateTree, w.PawnId, tree.ThingId, fuel));
                         if (worker is null)
                             continue;
@@ -256,9 +257,10 @@ public static class FuelSupplyChainPlanner
         bool CanAssign(FuelChainActionKind kind, int pawn, int target, string fuel) =>
             canAssign?.Invoke(kind, pawn, target, fuel) ?? true;
 
-        IOrderedEnumerable<FuelWorkerSnapshot> OrderedWorkers(int x, int z) =>
+        IOrderedEnumerable<FuelWorkerSnapshot> OrderedWorkers(int x, int z, TaskEnvironmentStress stress) =>
             workers.Where(w => !usedWorkers.Contains(w.PawnId))
-                .OrderBy(w => Distance(w.CellX, w.CellZ, x, z)).ThenBy(static w => w.PawnId);
+                .OrderBy(w => WorkerGuardrailScorer.ComputeEffectiveTravelCost(Distance(w.CellX, w.CellZ, x, z), w.MoodRisk, stress))
+                .ThenBy(static w => w.PawnId);
 
         void Add(ConsumerFuelProjection consumer, FuelChainActionKind kind, FuelWorkerSnapshot worker,
             int target, int x, int z, string label, string? billLoadId = null,

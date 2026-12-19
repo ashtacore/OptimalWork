@@ -32,6 +32,7 @@ public static class FoodSupplyChainPlanner
         var usedWorkers = new HashSet<int>();
         var usedTargets = new HashSet<int>();
         var capabilities = new Dictionary<int, int>();
+        var targetsByRole = targets.ToLookup(static t => t.Kind);
         double gap = shortfall - supply.UnbutcheredCorpseNutrition - supply.StandingCropNutritionReadyWithinHorizon;
 
         if (!supply.HasOperationalStove && supply.HasUnfueledStove && supply.UnfueledStoveThingId is int stove &&
@@ -123,15 +124,22 @@ public static class FoodSupplyChainPlanner
 
         bool Assign(FoodActionKind kind, string reason, int? targetId = null)
         {
-            var match = (from target in targets
-                         where target.Kind == kind && (targetId is null || target.ThingId == targetId) &&
+            var supplyByWorker = new Dictionary<int, int>();
+            var supplyByRole = new Dictionary<FoodActionKind, int>();
+            var match = (from target in targetsByRole[kind]
+                         where (targetId is null || target.ThingId == targetId) &&
                              !usedTargets.Contains(target.ThingId)
                          from worker in workers
                          where !usedWorkers.Contains(worker.PawnId) && Eligible(target, worker)
-                         let dx = (double)target.CellX - worker.CellX
-                         let dz = (double)target.CellZ - worker.CellZ
-                         orderby OtherRoleMinSupply(worker, kind) descending, CapabilityCount(worker),
-                             dx * dx + dz * dz, target.ThingId, worker.PawnId
+                         let stress = kind is FoodActionKind.ButcherCorpse or FoodActionKind.HuntMarkedPrey
+                             ? target.EnvironmentStress with { InvolvesCorpse = true } : target.EnvironmentStress
+                         let travelCost = WorkerGuardrailScorer.ComputeEffectiveTravelCost(
+                             WorkerGuardrailScorer.ManhattanDistance(target.CellX, target.CellZ, worker.CellX, worker.CellZ),
+                             worker.MoodRisk, stress)
+                         let otherRoleSupply = OtherRoleMinSupply(worker)
+                         // Protect the last available worker for another role before comparing travel costs.
+                         orderby otherRoleSupply <= 1, travelCost, otherRoleSupply descending, CapabilityCount(worker),
+                             target.ThingId, worker.PawnId
                          select (Target: (FoodTargetSnapshot?)target, Worker: worker))
                 .FirstOrDefault();
             if (match.Target is not { } chosen || match.Worker is not { } selected)
@@ -142,33 +150,39 @@ public static class FoodSupplyChainPlanner
             actions.Add(new(kind, selected.PawnId, selected.PawnName, chosen.ThingId, chosen.CellX, chosen.CellZ,
                 chosen.Label, urgency, reason));
             return true;
-        }
 
-        int OtherRoleMinSupply(FoodWorkerSnapshot worker, FoodActionKind assignedKind)
-        {
-            int minSupply = int.MaxValue;
-            foreach (var group in targets.GroupBy(static t => t.Kind))
+            int OtherRoleMinSupply(FoodWorkerSnapshot worker)
             {
-                if (group.Key == assignedKind || group.Key == FoodActionKind.AutoDesignateHunt)
-                    continue;
+                if (supplyByWorker.TryGetValue(worker.PawnId, out int cached))
+                    return cached;
 
-                bool workerCanDo = group.Any(t => !usedTargets.Contains(t.ThingId) && Eligible(t, worker));
-                if (!workerCanDo)
-                    continue;
+                int minSupply = int.MaxValue;
+                foreach (var group in targetsByRole)
+                {
+                    if (group.Key == kind || group.Key == FoodActionKind.AutoDesignateHunt ||
+                        !CanCoverRole(worker))
+                        continue;
 
-                int supply = workers.Count(w => !usedWorkers.Contains(w.PawnId) &&
-                    group.Any(t => !usedTargets.Contains(t.ThingId) && Eligible(t, w)));
-                if (supply < minSupply)
-                    minSupply = supply;
+                    if (!supplyByRole.TryGetValue(group.Key, out int supply))
+                    {
+                        supply = workers.Count(w => !usedWorkers.Contains(w.PawnId) && CanCoverRole(w));
+                        supplyByRole.Add(group.Key, supply);
+                    }
+                    minSupply = Math.Min(minSupply, supply);
+
+                    bool CanCoverRole(FoodWorkerSnapshot candidate) =>
+                        group.Any(t => !usedTargets.Contains(t.ThingId) && Eligible(t, candidate));
+                }
+                supplyByWorker.Add(worker.PawnId, minSupply);
+                return minSupply;
             }
-            return minSupply;
         }
 
         int CapabilityCount(FoodWorkerSnapshot worker)
         {
             if (!capabilities.TryGetValue(worker.PawnId, out int count))
             {
-                count = targets.GroupBy(t => t.Kind).Count(group => group.Any(t => Eligible(t, worker)));
+                count = targetsByRole.Count(group => group.Any(t => Eligible(t, worker)));
                 capabilities.Add(worker.PawnId, count);
             }
             return count;

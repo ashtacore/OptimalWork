@@ -9,12 +9,14 @@ public readonly record struct TaskStakesInput(
 public sealed record SkillWorkerSnapshot(
     int PawnId, string PawnName, int SkillLevel, PassionTier Passion, double EffectivenessScore,
     bool MeetsHardRequirement, bool IsAvailableNow, double DistanceToTarget,
-    bool IsAssignedToWorkType = true, double LearningRateFactor = 1.0);
+    bool IsAssignedToWorkType = true, double LearningRateFactor = 1.0,
+    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable);
 
 public sealed record ManagedSkillTask(
     string TaskKey, string SkillDefName, TaskStakes Stakes, bool AwardsSkillXp,
     int MinSkillRequired, int MaxSkillAllowed, int BackupSkillTarget, int DesiredBackupCount,
-    bool AllowLowStakesRouting = true, bool RequireApprenticeOnly = false);
+    bool AllowLowStakesRouting = true, bool RequireApprenticeOnly = false,
+    TaskEnvironmentStress EnvironmentStress = default);
 
 public readonly record struct MaterialCostSnapshot(int RequiredCount, double UnitMarketValue, int AvailableStock);
 

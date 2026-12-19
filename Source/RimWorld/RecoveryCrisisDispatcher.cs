@@ -57,7 +57,8 @@ internal static class RecoveryCrisisDispatcher
             if (!occupiedPawns.Contains(pawn.thingIDNumber))
                 workers.Add(new(pawn.thingIDNumber, pawn.LabelShort, pawn.Position.x, pawn.Position.z,
                     scanners.Any(g => g is WorkGiver_HaulGeneral or WorkGiver_HaulCorpses),
-                    scanners.Any(g => g is WorkGiver_PlantsCut), scanners.Any(g => g is WorkGiver_GrowerHarvest)));
+                    scanners.Any(g => g is WorkGiver_PlantsCut), scanners.Any(g => g is WorkGiver_GrowerHarvest),
+                    WorkerGuardrailSampler.SampleMoodRisk(pawn)));
         }
 
         foreach (var blight in map.listerThings.ThingsOfDef(ThingDefOf.Blight))
@@ -120,7 +121,8 @@ internal static class RecoveryCrisisDispatcher
                 ? EstimateCropYield(plant) * product.GetStatValueAbstract(StatDefOf.MarketValue)
                 : 0;
             plantSnapshots.Add(new(plant.thingIDNumber, plant.LabelShort, plant.Position.x, plant.Position.z,
-                plant.Blighted, plant.HarvestableNow, threatened, yield));
+                plant.Blighted, plant.HarvestableNow, threatened, yield,
+                WorkerGuardrailSampler.SampleEnvironmentStress(map, plant.Position)));
         }
 
         void AddItem(Thing thing, bool warmOnly)
@@ -146,7 +148,8 @@ internal static class RecoveryCrisisDispatcher
             itemSnapshots.Add(item with
             {
                 HasValidStorageDestination = storage is null || storage.Cells.Count > 0,
-                ColdStoragePriorities = storage?.ColdPriorities
+                ColdStoragePriorities = storage?.ColdPriorities,
+                EnvironmentStress = WorkerGuardrailSampler.SampleEnvironmentStress(map, thing.Position, thing is Corpse)
             });
         }
 

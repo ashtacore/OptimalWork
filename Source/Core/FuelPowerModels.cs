@@ -54,7 +54,8 @@ public sealed record ConsumerFuelProjection(
     bool ReadyForRefuelNow,
     DispatchUrgency Urgency,
     string Reason,
-    int FullRefillItems = 0);
+    int FullRefillItems = 0,
+    TaskEnvironmentStress EnvironmentStress = default);
 
 public sealed record FuelPowerForecast(
     IReadOnlyList<ConsumerFuelProjection> Consumers,
