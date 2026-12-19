@@ -284,9 +284,22 @@ internal static class FuelSupplyChainDispatcher
         var current = job.targetB.Thing;
         if (!comp.Props.atomicFueling)
         {
-            if (carriedUnits > 0 || current is null)
-                return Math.Min(needed, carriedUnits);
-            return Math.Min(needed, Math.Min(ReservedUnits(current), pawn.carryTracker.MaxStackSpaceEver(current.def)));
+            int planned = carriedUnits;
+            ThingDef? carryDef = carried?.def;
+            if (current is not null && current != carried)
+            {
+                int reserved = ReservedUnits(current);
+                if (reserved > 0)
+                {
+                    planned += reserved;
+                    carryDef ??= current.def;
+                }
+            }
+
+            if (planned <= 0 || carryDef is null)
+                return 0;
+
+            return Math.Min(needed, Math.Min(planned, pawn.carryTracker.MaxStackSpaceEver(carryDef)));
         }
 
         int units = carriedUnits + (carriedUnits == 0 ? ReservedUnits(current) : 0);
