@@ -36,6 +36,20 @@ internal static class DispatchClaimCoordinatorTests
             "Only the fallback order should be ready after expiry.");
     }
 
+    public static void ActiveFuelClaimSurvivesProposalExpiryUntilJobEnds()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var fuel = Order("refinery", pawn: 1, expires: 102) with { Category = AutomationCategory.FuelAndPower };
+        var fallback = fuel with { OrderId = "backup", PawnId = 2, ExpiresTick = 250 };
+        Require(claims.TryCreateClaim(fuel, true, 100) && claims.MarkDispatched(fuel.OrderId, 42, 101),
+            "The refinery should have an active dispatch before the original proposal expires.");
+        claims.PruneExpired(102);
+        Require(claims.IsTargetClaimedByOther(fuel.Target, 2, 102) && !claims.TryCreateClaim(fallback, true, 102),
+            "A running refinery job must keep its target after the proposal deadline.");
+        Require(claims.ReleaseClaim(fuel.OrderId, false, 103) && claims.TryCreateClaim(fallback, true, 103),
+            "After the job ends, a new worker can claim the refinery.");
+    }
+
     public static void SnoozedTargetBlocksImmediateReclaimUntilExpiry()
     {
         var claims = new DispatchClaimCoordinator();

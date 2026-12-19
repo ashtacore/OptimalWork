@@ -100,7 +100,7 @@ public sealed class DispatchClaimCoordinator
     {
         // Dictionary removals do not invalidate its enumerator on the supported runtime.
         foreach (var claim in claims.Values)
-            if (claim.Order.ExpiresTick <= currentTick)
+            if (claim.Order.ExpiresTick <= currentTick && !TracksActiveFuelJob(claim))
                 Remove(claim);
 
         foreach (var (target, until) in snoozedUntil)
@@ -134,7 +134,11 @@ public sealed class DispatchClaimCoordinator
 
     public bool IsTargetClaimedByOther(DispatchTargetKey target, int pawnId, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
-        claim.Order.PawnId != pawnId && claim.Order.ExpiresTick > currentTick;
+        claim.Order.PawnId != pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveFuelJob(claim));
+
+    // The map component releases fuel claims once their matching live job ends.
+    private static bool TracksActiveFuelJob(ActiveDispatchClaim claim) =>
+        claim.Dispatched && claim.Order.Category == AutomationCategory.FuelAndPower;
 
     public bool IsTargetSnoozed(DispatchTargetKey target, int currentTick) =>
         snoozedUntil.TryGetValue(TargetIdentity(target), out var until) && until > currentTick;

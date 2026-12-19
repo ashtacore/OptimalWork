@@ -23,7 +23,8 @@ public sealed record RefineryBillCandidate(
 public sealed record RefineryIngredient(
     int StackId, string DefName, int Units, int StackUnits, double NutritionPerUnit);
 
-internal sealed record FuelRefillSource(IReadOnlyList<int> StackIds, int Units);
+internal sealed record FuelRefillSource(IReadOnlyList<int> StackIds);
+internal readonly record struct FuelStockStack(int StackId, int Units);
 
 public sealed record FuelWorkerSnapshot(
     int PawnId, string PawnName, int CellX, int CellZ, bool CanRefuel, bool CanCutPlants, bool CanRefine);

@@ -106,7 +106,7 @@ internal static class WorkDispatchHook
                     WorkGiver_Refuel => FuelSupplyChainDispatcher.IsRefuelReady(pawn, fuelTarget, scanner) &&
                         FuelSupplyChainDispatcher.MatchesRefillSource(pawn, fuelTarget, order),
                     WorkGiver_PlantsCut => FuelSupplyChainDispatcher.CanCutTree(pawn, fuelTarget),
-                    WorkGiver_DoBill bills => FuelSupplyChainDispatcher.IsRefineryReady(pawn, fuelTarget, bills, order),
+                    WorkGiver_DoBill bills => FuelSupplyChainDispatcher.IsRefineryReady(pawn, fuelTarget, bills, order, component),
                     _ => false
                 };
                 // PlantsCut and DoBill inherit HasJobOnThing, which itself calls JobOnThing.

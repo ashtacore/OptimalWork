@@ -39,13 +39,7 @@ internal sealed class FuelPowerCollector
         var consumers = new List<FuelConsumerSnapshot>();
         var stocks = new Dictionary<ThingDef, int>();
         var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
-        var refuelers = map.mapPawns.FreeColonistsSpawned.Where(pawn =>
-            WorkDispatchHook.CanSelectWork(pawn) && pawn.CurJob?.playerForced != true &&
-            pawn.workSettings is { EverWork: true, Initialized: true } work &&
-            work.WorkGiversInOrderNormal.Any(giver => giver is WorkGiver_Refuel scanner &&
-                giver.def.workType is { } workType && work.GetPriority(workType) > 0 &&
-                !pawn.WorkTypeIsDisabled(workType) && !pawn.WorkTagIsDisabled(giver.def.workTags) &&
-                scanner.MissingRequiredCapacity(pawn) is null)).ToArray();
+        var refuelers = CollectRefuelers(map);
         var readinessVetoes = new HashSet<int>();
         var nextSamples = new Dictionary<int, FuelSample>(useSamples.Count);
         bool raining = map.weatherManager.RainRate > 0.4f;
@@ -127,6 +121,46 @@ internal sealed class FuelPowerCollector
 
     internal void Clear() => useSamples.Clear();
 
+    internal static Pawn[] CollectRefuelers(Map map) =>
+        map.mapPawns.FreeColonistsSpawned.Where(pawn =>
+            WorkDispatchHook.CanSelectWork(pawn) && pawn.CurJob?.playerForced != true &&
+            pawn.workSettings is { EverWork: true, Initialized: true } work &&
+            work.WorkGiversInOrderNormal.Any(giver => giver is WorkGiver_Refuel scanner &&
+                giver.def.workType is { } workType && work.GetPriority(workType) > 0 &&
+                !pawn.WorkTypeIsDisabled(workType) && !pawn.WorkTagIsDisabled(giver.def.workTags) &&
+                scanner.MissingRequiredCapacity(pawn) is null)).ToArray();
+
+    internal static IReadOnlyList<FuelStockStack> CollectReachableStock(
+        Map map, Thing consumer, string fuel, Pawn[] refuelers, HashSet<Thing> reserved)
+    {
+        if (consumer.IsForbidden(Faction.OfPlayer) ||
+            consumer.TryGetComp<CompRefuelable>()?.Props.fuelFilter is not { } filter ||
+            DefDatabase<ThingDef>.GetNamedSilentFail(fuel) is not { } def)
+            return [];
+
+        var workers = refuelers.Where(pawn => CanReachRefuelTarget(pawn, consumer)).ToArray();
+        if (workers.Length == 0)
+            return [];
+
+        var stock = new List<FuelStockStack>();
+        foreach (var stack in map.listerThings.ThingsOfDef(def))
+            if (filter.Allows(stack) && IsUnreservedFuel(stack, reserved) &&
+                workers.Any(pawn => pawn.CanReserve(stack) && CanReachFuel(pawn, stack)))
+                stock.Add(new(stack.thingIDNumber, stack.stackCount));
+        return stock;
+    }
+
+    internal static bool CanReachRefuelTarget(Pawn pawn, Thing target) =>
+        !target.IsForbidden(pawn) && !target.Position.IsForbidden(pawn) &&
+        pawn.CanReach(target, PathEndMode.Touch, Danger.Some);
+
+    private static bool IsUnreservedFuel(Thing stack, HashSet<Thing> reserved) =>
+        stack.Spawned && !stack.IsForbidden(Faction.OfPlayer) && !reserved.Contains(stack);
+
+    internal static bool CanReachFuel(Pawn pawn, Thing stack) =>
+        !stack.IsForbidden(pawn) && !stack.Position.IsForbidden(pawn) &&
+        pawn.CanReach(stack, PathEndMode.ClosestTouch, Danger.Some);
+
     private static bool ProvidesMedicalRoomService(Building building)
     {
         if (building is Building_Bed { Medical: true } ||
@@ -207,9 +241,7 @@ internal sealed class FuelPowerCollector
                 units = 0;
                 foreach (var stack in map.listerThings.ThingsOfDef(def))
                 {
-                    if (stack.Spawned && !stack.IsForbidden(Faction.OfPlayer) &&
-                        !reserved.Contains(stack) && refuelers.Any(pawn => !stack.IsForbidden(pawn) &&
-                            !stack.Position.IsForbidden(pawn) && pawn.CanReach(stack, PathEndMode.ClosestTouch, Danger.Some)))
+                    if (IsUnreservedFuel(stack, reserved) && refuelers.Any(pawn => CanReachFuel(pawn, stack)))
                         units += stack.stackCount;
                 }
 

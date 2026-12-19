@@ -221,6 +221,104 @@ internal static class FuelSupplyChainPlannerTests
 
     private static RefineryIngredient Wood(int id, int count) => new(id, "WoodLog", count, count, 0);
 
+    internal static void SplitStacksCoverRefillWithoutStartingTreeWork()
+    {
+        var forecast = Forecast(allocated: 22);
+        forecast = forecast with
+        {
+            Consumers = [forecast.Consumers[0] with { FullRefillItems = 75 }],
+            AvailableStock = new Dictionary<string, int> { ["WoodLog"] = 75 }
+        };
+        TreeCandidateSnapshot[] trees = [new(10, "Oak", 1, 0, 25, true), new(11, "Pine", 2, 0, 25, false)];
+        FuelStockStack[] stacks = [new(100, 5), new(101, 70)];
+        var workers = new[] { Worker(1, 1), Worker(2, 2) };
+
+        var plan = FuelSupplyChainPlanner.Plan(forecast, trees, [], workers, true, 0, null, null,
+            (_, _) => new([100]), null, _ => stacks);
+        Require(plan.Actions.Single() is { ActionKind: FuelChainActionKind.RefuelDevice } && plan.Alerts.Count == 0,
+            "The five-log pickup and seventy additional reachable logs cover the generator without tree work or a blocker.");
+
+        var competing = forecast with
+        {
+            Consumers = [forecast.Consumers[0], forecast.Consumers[0] with { ThingId = 51 }]
+        };
+        plan = FuelSupplyChainPlanner.Plan(competing, trees, [], workers, true, 0, null, null,
+            (_, target) => target == 50 ? new([100]) : new([101]), null, _ => stacks);
+        Require(plan.Actions.Count == 2 && plan.Actions[1] is { ActionKind: FuelChainActionKind.CutMarkedTree },
+            "The first generator's full refill reserves both stacks against the competing generator.");
+    }
+
+    internal static void DisjointAllowedAreasRequireTreesOrBlocker()
+    {
+        var forecast = Forecast(allocated: 22);
+        var workers = new[] { Worker(1, 1) with { PawnName = "Alice" }, Worker(2, 2) with { PawnName = "Bob" } };
+        bool ReachesLogs(int pawn) => pawn == 1;
+        bool ReachesGenerator(int pawn) => pawn == 2;
+        var reachableStock = workers.Where(w => ReachesLogs(w.PawnId) && ReachesGenerator(w.PawnId))
+            .Select(_ => new FuelStockStack(100, 22)).ToArray();
+
+        FuelSupplyChainPlan Plan(TreeCandidateSnapshot[] trees) => FuelSupplyChainPlanner.Plan(
+            forecast, trees, [], workers, false, 0,
+            (kind, pawn, _, _) => kind == FuelChainActionKind.CutMarkedTree ? ReachesGenerator(pawn) :
+                ReachesLogs(pawn) && ReachesGenerator(pawn),
+            null, (_, _) => null, null, _ => reachableStock);
+
+        var blocked = Plan([]);
+        Require(blocked.Actions.Count == 0 && blocked.Alerts.Single().FocusThingId == 50,
+            "Stock Alice can reach must not cover a generator that only Bob can reach.");
+        var supplied = Plan([new(10, "Oak", 1, 0, 25, true)]);
+        Require(supplied.Actions.Single() is { ActionKind: FuelChainActionKind.CutMarkedTree, WorkerPawnId: 2 } &&
+            supplied.Alerts.Count == 0, "Bob can cut a reachable marked tree to cover the shortfall.");
+
+        var busy = FuelSupplyChainPlanner.Plan(forecast, [new(10, "Oak", 1, 0, 25, true)], [], workers, false, 0,
+            (_, _, _, _) => false, null, (_, _) => null, null, _ => [new(100, 22)]);
+        Require(busy.Actions.Count == 0 && busy.Alerts.Count == 0,
+            "When one eligible worker can reach both endpoints, being busy does not create a fuel shortage.");
+    }
+
+    internal static void LostStackBlocksPreviouslyAffordableRefineryBill()
+    {
+        var forecast = Pair(Forecast(allocated: 22), Forecast("Chemfuel", shortfall: 35), ("WoodLog", 145));
+        forecast = forecast with { Consumers = [forecast.Consumers[0] with { FullRefillItems = 75 }, forecast.Consumers[1]] };
+        var plan = FuelSupplyChainPlanner.Plan(forecast, [], [Bill(60, "wood", (2, Wood(101, 70)))],
+            [Worker(1, 1), Worker(2, 9)], false);
+        Require(plan.Actions.Any(a => a.ActionKind == FuelChainActionKind.RefineChemfuel),
+            "The refinery can plan a batch when the two jobs have enough wood.");
+
+        var inputs = new Dictionary<int, int> { [101] = 70 };
+        Require(FuelSupplyChainPlanner.PreservesRefuelCommitments(
+                [(new FuelStockStack[] { new(100, 75), new(101, 70) }, 75)], inputs) &&
+            !FuelSupplyChainPlanner.PreservesRefuelCommitments(
+                [(new FuelStockStack[] { new(101, 70) }, 75)], inputs),
+            "Losing the 75-log stack before dispatch leaves the remaining logs committed to the critical generator.");
+    }
+
+    internal static void NextRefreshCreditsRunningBatchAndRefuel()
+    {
+        var forecast = Pair(Forecast(allocated: 22), Forecast("Chemfuel", shortfall: 35), ("WoodLog", 92));
+        var workers = new[] { Worker(1, 1), Worker(2, 9), Worker(3, 10) };
+        var first = FuelSupplyChainPlanner.Plan(forecast, [], [Bill(60, "wood-1", (2, Wood(200, 70)))],
+            workers, false);
+        Require(first.Actions.Count == 2 && first.Actions[0].ActionKind == FuelChainActionKind.RefuelDevice &&
+            first.Actions[1].ActionKind == FuelChainActionKind.RefineChemfuel && first.Alerts.Count == 0,
+            "The first refresh starts a refill and one batch.");
+
+        var nextForecast = forecast with { AvailableStock = new Dictionary<string, int> { ["WoodLog"] = 70 } };
+        RefineryBillCandidate[] backup = [Bill(61, "wood-2", (3, Wood(201, 70)))];
+        var next = FuelSupplyChainPlanner.Plan(nextForecast, [], backup, [workers[2]], false, 0,
+            null, null, null, null, consumer => consumer.FuelDefName == "WoodLog" ? [new(201, 70)] : [],
+            new Dictionary<string, double> { ["Chemfuel"] = 35 }, new Dictionary<int, double> { [50] = 22 });
+        Require(next.Actions.Count == 0 && next.Alerts.Count == 0,
+            "The running batch and delivery cover the next refresh without duplicate work or blockers.");
+
+        var withoutStock = nextForecast with { AvailableStock = new Dictionary<string, int> { ["WoodLog"] = 0 } };
+        next = FuelSupplyChainPlanner.Plan(withoutStock, [], [], [], false, 0, null, null, null, null,
+            inFlightFuelByDef: new Dictionary<string, double> { ["Chemfuel"] = 35 },
+            inFlightRefuelByConsumerId: new Dictionary<int, double> { [50] = 22 });
+        Require(next.Actions.Count == 0 && next.Alerts.Count == 0,
+            "A refresh with no other fuel or available workers must still account for both jobs in flight.");
+    }
+
     private static RefineryBillCandidate Bill(int table, string bill, params (int Worker, RefineryIngredient Input)[] inputs) =>
         new(table, "Refinery", 10, 0, "Chemfuel", 35, true, bill,
             inputs.ToDictionary(static p => p.Worker, static p => (IReadOnlyList<RefineryIngredient>)new[] { p.Input }), true);

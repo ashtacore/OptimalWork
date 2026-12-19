@@ -42,12 +42,9 @@ internal static class FuelSupplyChainDispatcher
 
         bool allowDesignation = mode == AutomationMode.Auto &&
             LoadedModManager.GetMod<OptimalWorkMod>()?.AllowAutoDesignateTrees == true;
-        var shortfallFuels = consumers.Values.Where(static p => !p.AutoRefuelBlocked)
-            .GroupBy(static p => p.FuelDefName)
-            .Where(group => group.Any(static p => p.UncoveredShortfall > 0) ||
-                group.Any(static p => p.ReadyForRefuelNow && p.AllocatedStock > 0 &&
-                    (p.IsCriticalThreat || p.Urgency >= DispatchUrgency.High)))
-            .Select(static group => group.Key).ToHashSet(StringComparer.Ordinal);
+        var shortfallFuels = consumers.Values
+            .Where(static p => !p.AutoRefuelBlocked && p.AllocatedStock + p.UncoveredShortfall > 0)
+            .Select(static p => p.FuelDefName).ToHashSet(StringComparer.Ordinal);
         var woodFuels = shortfallFuels.Count == 0 ? new HashSet<string>(StringComparer.Ordinal) :
             DefDatabase<ThingDef>.AllDefsListForReading
             .Where(static d => d.plant is { IsTree: true, harvestTag: "Wood", harvestedThingDef: not null })
@@ -59,6 +56,35 @@ internal static class FuelSupplyChainDispatcher
         shortfallFuels.ExceptWith(woodFuels);
         var claims = component.Claims;
         var activeClaims = claims.GetActiveClaims().ToDictionary(static c => c.Order.PawnId);
+        var inFlightFuel = new Dictionary<string, double>(StringComparer.Ordinal);
+        var inFlightRefuels = new Dictionary<int, double>();
+        var activeTrees = new HashSet<int>();
+        var reservedFuel = new HashSet<Thing>(map.reservationManager.AllReservedThings());
+        foreach (var claim in activeClaims.Values)
+        {
+            if (GetActiveFuelJob(component, claim) is not { } active || claim.Order.FuelDefName is not { } fuel)
+                continue;
+
+            var (pawn, job, target) = active;
+            switch (claim.Order.FuelActionKind)
+            {
+                case FuelChainActionKind.RefuelDevice:
+                    if (consumers.TryGetValue(target.thingIDNumber, out var projection) && projection.FuelDefName == fuel)
+                        inFlightRefuels[target.thingIDNumber] = PendingRefuelUnits(pawn, job, target, fuel);
+                    AddPlacedFuel(job, reservedFuel);
+                    break;
+                case FuelChainActionKind.CutMarkedTree or FuelChainActionKind.AutoDesignateTree
+                    when target is Plant tree && tree.CanYieldNow() && tree.def.plant.harvestedThingDef?.defName == fuel:
+                    activeTrees.Add(tree.thingIDNumber);
+                    inFlightFuel[fuel] = inFlightFuel.GetValueOrDefault(fuel) + EstimateTreeYield(tree);
+                    break;
+                case FuelChainActionKind.RefineChemfuel when job.bill is { } bill &&
+                    bill.GetUniqueLoadID() == claim.Order.FuelBillLoadId && target is Building_WorkTable table && HasPower(table):
+                    inFlightFuel[fuel] = inFlightFuel.GetValueOrDefault(fuel) + Output(bill.recipe, fuel);
+                    break;
+            }
+        }
+        trees.RemoveAll(tree => activeTrees.Contains(tree.ThingId));
         var workers = new List<FuelWorkerSnapshot>();
         var scanners = new Dictionary<int, WorkGiver_Scanner[]>();
         var pawns = new Dictionary<int, Pawn>();
@@ -83,14 +109,19 @@ internal static class FuelSupplyChainDispatcher
         var markedTreeScanners = new Dictionary<(int Pawn, int Tree), WorkGiver_Scanner?>();
         var refillSources = new Dictionary<(int Pawn, int Target), FuelRefillSource>();
         var billScanners = new Dictionary<(int Pawn, int Table, string Bill), WorkGiver_DoBill>();
-        var refineries = CollectRefineries(map, shortfallFuels, targets, pawns, scanners,
+        var refuelers = FuelPowerCollector.CollectRefuelers(map);
+        var refineries = CollectRefineries(map, shortfallFuels, targets, pawns, scanners, reservedFuel,
             (pawn, table, scanner) => CanUseTarget(pawn, table) &&
                 WorkDispatchHook.IsEligibleTarget(pawns[pawn], table, scanner, checkShouldSkip: false), billScanners);
         var plan = FuelSupplyChainPlanner.Plan(forecast, trees, refineries, workers, allowDesignation,
             refineries.Any(r => r.IngredientsByWorker.Values.Any(items => items.Any(i => i.NutritionPerUnit > 0)))
                 ? SurplusFoodNutrition(map) : 0,
             CanAssign, woodFuels, (pawn, target) => refillSources.GetValueOrDefault((pawn, target)),
-            (pawn, tree) => GetMarkedTreeScanner(pawn, tree) is not null);
+            (pawn, tree) => GetMarkedTreeScanner(pawn, tree) is not null,
+            consumer => ResolveConsumer(component, consumer) is { } target
+                ? FuelPowerCollector.CollectReachableStock(map, target, consumer.FuelDefName, refuelers, reservedFuel)
+                : [],
+            inFlightFuel, inFlightRefuels);
         alerts.AddRange(plan.Alerts);
 
         var plannedByWorker = plan.Actions.ToDictionary(static action => action.WorkerPawnId);
@@ -218,6 +249,65 @@ internal static class FuelSupplyChainDispatcher
         }
     }
 
+    private static void AddPlacedFuel(Job job, HashSet<Thing> reserved)
+    {
+        if (job.placedThings is { } placed)
+            foreach (var pickup in placed)
+                if (pickup.thing is { Spawned: true } stack)
+                    reserved.Add(stack);
+    }
+
+    private static Thing? ResolveConsumer(OptimalWorkMapComponent component, ConsumerFuelProjection consumer) =>
+        component.ResolveDispatchTarget(new(DispatchTargetKind.Thing, consumer.ThingId, consumer.CellX, consumer.CellZ)).Thing;
+
+    private static (Pawn Pawn, Job Job, Thing Target)? GetActiveFuelJob(
+        OptimalWorkMapComponent component, ActiveDispatchClaim claim)
+    {
+        if (claim.Order.Category != AutomationCategory.FuelAndPower || claim.ActiveJobId is not int jobId ||
+            component.FindDispatchPawn(claim.Order.PawnId) is not { Spawned: true, Dead: false } pawn ||
+            pawn.CurJob is not { } job || job.loadID != jobId ||
+            job.targetA.Thing is not { Spawned: true } target || target.Map != pawn.Map ||
+            target.thingIDNumber != claim.Order.Target.ThingId)
+            return null;
+        return (pawn, job, target);
+    }
+
+    private static int PendingRefuelUnits(Pawn pawn, Job job, Thing target, string fuel)
+    {
+        if (target.TryGetComp<CompRefuelable>() is not { allowAutoRefuel: true } comp ||
+            !FuelPowerCollector.CanReachRefuelTarget(pawn, target))
+            return 0;
+
+        int needed = comp.GetFuelCountToFullyRefuel();
+        var carried = pawn.carryTracker.CarriedThing;
+        int carriedUnits = carried is not null && carried.def.defName == fuel ? carried.stackCount : 0;
+        var current = job.targetB.Thing;
+        if (!comp.Props.atomicFueling)
+        {
+            if (carriedUnits > 0 || current is null)
+                return Math.Min(needed, carriedUnits);
+            return Math.Min(needed, Math.Min(ReservedUnits(current), pawn.carryTracker.MaxStackSpaceEver(current.def)));
+        }
+
+        int units = carriedUnits + (carriedUnits == 0 ? ReservedUnits(current) : 0);
+        if (job.targetQueueB is { } queue)
+            foreach (var pickup in queue)
+                if (pickup.Thing != current)
+                    units += ReservedUnits(pickup.Thing);
+        if (job.placedThings is { } placed)
+            foreach (var pickup in placed)
+                if (pickup.thing is { Spawned: true } stack && stack.Map == pawn.Map && stack.def.defName == fuel)
+                    units += Math.Min(pickup.Count, stack.stackCount);
+        return units >= needed ? needed : 0;
+
+        int ReservedUnits(Thing? stack) =>
+            stack is { Spawned: true } && stack.def.defName == fuel && stack.Map == pawn.Map &&
+            !stack.IsForbidden(Faction.OfPlayer) && FuelPowerCollector.CanReachFuel(pawn, stack) &&
+            pawn.Map.reservationManager.ReservedBy(stack, pawn, job) &&
+            job.placedThings?.Any(pickup => pickup.thing == stack) != true
+                ? stack.stackCount : 0;
+    }
+
     internal static bool IsRefuelReady(Pawn pawn, Thing thing, WorkGiver_Scanner scanner) =>
         thing.TryGetComp<CompRefuelable>() is { allowAutoRefuel: true, ShouldAutoRefuelNow: true } &&
         scanner.HasJobOnThing(pawn, thing, forced: false);
@@ -289,13 +379,7 @@ internal static class FuelSupplyChainDispatcher
                 !tree.CanYieldNow() || targets.ContainsKey(tree.thingIDNumber))
                 return;
 
-            // Plant.YieldNow rounds randomly. Use the lower bound of its growth and health estimate.
-            var props = tree.def.plant;
-            double growth = props.harvestMinGrowth == 1 ? 0 :
-                Math.Clamp((tree.Growth - props.harvestMinGrowth) / (1d - props.harvestMinGrowth), 0, 1);
-            double health = 0.5 + 0.5 * tree.HitPoints / tree.MaxHitPoints;
-            double difficulty = props.harvestYieldAffectedByDifficulty ? Find.Storyteller.difficulty.cropYieldFactor : 1;
-            int estimatedYield = (int)Math.Floor(props.harvestYield * (0.5 + 0.5 * growth) * health * difficulty);
+            int estimatedYield = EstimateTreeYield(tree);
             if (estimatedYield <= 0)
                 return;
 
@@ -305,16 +389,27 @@ internal static class FuelSupplyChainDispatcher
         }
     }
 
+    private static int EstimateTreeYield(Plant tree)
+    {
+        // Plant.YieldNow rounds randomly. Use the lower bound of its growth and health estimate.
+        var props = tree.def.plant;
+        double growth = props.harvestMinGrowth == 1 ? 0 :
+            Math.Clamp((tree.Growth - props.harvestMinGrowth) / (1d - props.harvestMinGrowth), 0, 1);
+        double health = 0.5 + 0.5 * tree.HitPoints / tree.MaxHitPoints;
+        double difficulty = props.harvestYieldAffectedByDifficulty ? Find.Storyteller.difficulty.cropYieldFactor : 1;
+        return (int)Math.Floor(props.harvestYield * (0.5 + 0.5 * growth) * health * difficulty);
+    }
+
     private static List<RefineryBillCandidate> CollectRefineries(
         Map map, HashSet<string> fuels, Dictionary<int, Thing> targets, Dictionary<int, Pawn> pawns,
-        Dictionary<int, WorkGiver_Scanner[]> scanners, Func<int, Thing, WorkGiver_DoBill, bool> canUseTable,
+        Dictionary<int, WorkGiver_Scanner[]> scanners, HashSet<Thing> reserved,
+        Func<int, Thing, WorkGiver_DoBill, bool> canUseTable,
         Dictionary<(int Pawn, int Table, string Bill), WorkGiver_DoBill> billScanners)
     {
         var candidates = new List<RefineryBillCandidate>();
         if (fuels.Count == 0)
             return candidates;
 
-        var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
         var chosen = new List<ThingCount>();
         int tick = Find.TickManager.TicksGame;
         foreach (var building in map.listerBuildings.allBuildingsColonist)
@@ -397,7 +492,8 @@ internal static class FuelSupplyChainDispatcher
         return candidates;
     }
 
-    internal static bool IsRefineryReady(Pawn pawn, Thing thing, WorkGiver_DoBill scanner, DispatchOrder order)
+    internal static bool IsRefineryReady(Pawn pawn, Thing thing, WorkGiver_DoBill scanner, DispatchOrder order,
+        OptimalWorkMapComponent component)
     {
         if (thing is not Building_WorkTable table || !HasPower(table) || !table.CurrentlyUsableForBills() ||
             table.GetComp<CompRefuelable>() is { HasFuel: false } || !scanner.ThingIsUsableBillGiver(table) ||
@@ -420,9 +516,64 @@ internal static class FuelSupplyChainDispatcher
                 return false;
 
             double nutrition = chosen.Sum(item => FoodNutritionPerUnit(item.Thing) * item.Count);
-            return nutrition <= 0 || nutrition <= SurplusFoodNutrition(pawn.Map);
+            return (nutrition <= 0 || nutrition <= SurplusFoodNutrition(pawn.Map)) &&
+                PreservesLiveRefuelCommitments(pawn.Map, component, chosen);
         }
         return false;
+    }
+
+    private static bool PreservesLiveRefuelCommitments(
+        Map map, OptimalWorkMapComponent component, List<ThingCount> ingredients)
+    {
+        if (component.LastFuelPowerForecast is not { } forecast)
+            return false;
+
+        var ingredientDefs = ingredients.Select(item => item.Thing.def.defName).ToHashSet(StringComparer.Ordinal);
+        var consumers = forecast.Consumers.Where(p => !p.AutoRefuelBlocked && ingredientDefs.Contains(p.FuelDefName))
+            .OrderByDescending(static p => p.IsCriticalThreat)
+            .ThenBy(static p => p.HoursRemaining).ThenBy(static p => p.ThingId).ToArray();
+        if (consumers.Length == 0)
+            return true;
+
+        int tick = Find.TickManager.TicksGame;
+        var refuels = component.Claims.GetActiveClaims()
+            .Where(c => c.Order.FuelActionKind == FuelChainActionKind.RefuelDevice &&
+                (c.Dispatched || c.Order.ExpiresTick > tick))
+            .ToDictionary(c => c.Order.FuelConsumerThingId);
+        var refuelers = FuelPowerCollector.CollectRefuelers(map);
+        var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
+        foreach (var claim in refuels.Values)
+            if (GetActiveFuelJob(component, claim) is { } active)
+                AddPlacedFuel(active.Job, reserved);
+        if (ingredients.Any(item => reserved.Contains(item.Thing)))
+            return false;
+        var inputs = ingredients.GroupBy(item => item.Thing.thingIDNumber)
+            .ToDictionary(group => group.Key, group => group.Sum(item => item.Count));
+        return FuelSupplyChainPlanner.PreservesRefuelCommitments(Commitments(), inputs);
+
+        IEnumerable<(IReadOnlyList<FuelStockStack>, int)> Commitments()
+        {
+            foreach (var consumer in consumers)
+            {
+                refuels.TryGetValue(consumer.ThingId, out var claim);
+                if ((!consumer.IsCriticalThreat && claim is null) ||
+                    ResolveConsumer(component, consumer) is not { } target ||
+                    target.TryGetComp<CompRefuelable>() is not { allowAutoRefuel: true } comp)
+                    continue;
+
+                int fullRefill = comp.GetFuelCountToFullyRefuel();
+                int demand = Math.Min(fullRefill, consumer.AllocatedStock + consumer.UncoveredShortfall);
+                if (claim is not null && GetActiveFuelJob(component, claim) is { } active)
+                    demand = FuelSupplyChainPlanner.RemainingRefuelDemand(demand,
+                        PendingRefuelUnits(active.Pawn, active.Job, target, consumer.FuelDefName));
+                else if (comp.ShouldAutoRefuelNow && (claim is not null || consumer.IsCriticalThreat))
+                    demand = fullRefill;
+
+                if (demand > 0)
+                    yield return (FuelPowerCollector.CollectReachableStock(map, target, consumer.FuelDefName, refuelers, reserved),
+                        demand);
+            }
+        }
     }
 
     internal static bool MatchesFuelJob(Job job, DispatchOrder order)
@@ -466,15 +617,15 @@ internal static class FuelSupplyChainDispatcher
         {
             var stacks = AtomicFuelSearch.Value?.Invoke(pawn, target);
             return stacks is { Count: > 0 } && stacks.All(IsUsable)
-                ? new(stacks.Select(stack => stack.thingIDNumber).ToArray(), stacks.Sum(stack => stack.stackCount))
+                ? new(stacks.Select(stack => stack.thingIDNumber).ToArray())
                 : null;
         }
 
         return FuelSearch.Value?.Invoke(pawn, target) is { } singleStack && IsUsable(singleStack)
-            ? new([singleStack.thingIDNumber], singleStack.stackCount) : null;
+            ? new([singleStack.thingIDNumber]) : null;
 
         bool IsUsable(Thing stack) => stack.def.defName == fuel && !stack.IsForbidden(Faction.OfPlayer) &&
-            !pawn.Map.reservationManager.IsReserved(stack);
+            !stack.Position.IsForbidden(pawn) && !pawn.Map.reservationManager.IsReserved(stack);
     }
 
     private static double FoodNutritionPerUnit(Thing thing) =>
