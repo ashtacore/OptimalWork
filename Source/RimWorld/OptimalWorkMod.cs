@@ -21,6 +21,8 @@ public sealed class OptimalWorkMod : Mod
 
     internal AutomationMode GlobalMode => settings.GlobalMode;
 
+    internal AutomationPolicy GetPolicy(AutomationMode globalMode) => settings.ToPolicy(globalMode);
+
     public override void DoSettingsWindowContents(Rect inRect)
     {
         var previousFont = Text.Font;

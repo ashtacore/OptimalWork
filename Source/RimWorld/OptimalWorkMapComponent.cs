@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using OptimalWork.Core;
+using RimWorld;
 using Verse;
 
 namespace OptimalWork.RimWorld;
@@ -10,6 +11,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public const int ForecastIntervalTicks = 600;
 
     private CategoryModeOverride modeOverride;
+    private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
 
     public OptimalWorkMapComponent(Map map) : base(map)
     {
@@ -33,6 +35,9 @@ public sealed class OptimalWorkMapComponent : MapComponent
         _ => LoadedModManager.GetMod<OptimalWorkMod>()?.GlobalMode ?? AutomationMode.Monitor
     };
 
+    public AutomationPolicy EffectivePolicy =>
+        LoadedModManager.GetMod<OptimalWorkMod>()?.GetPolicy(EffectiveGlobalMode) ?? new(EffectiveGlobalMode);
+
     public void CycleMapMode()
     {
         modeOverride = EffectiveGlobalMode switch
@@ -53,7 +58,58 @@ public sealed class OptimalWorkMapComponent : MapComponent
             LastUrgentEvaluationTick = tick;
 
         if (LastForecastEvaluationTick is not int forecastTick || tick - forecastTick >= ForecastIntervalTicks)
+        {
             LastForecastEvaluationTick = tick;
+            EvaluateBaselinePriorities(tick);
+        }
+    }
+
+    private void EvaluateBaselinePriorities(int tick)
+    {
+        PendingBaselineProposals.Clear();
+        var mode = EffectivePolicy.GetEffectiveMode(AutomationCategory.BaselinePriorities);
+        if (mode is null)
+            return;
+
+        var workTypes = DefDatabase<WorkTypeDef>.AllDefsListForReading;
+        var pawns = BaselinePriorityCollector.CollectPawns(map, workTypes);
+        var demands = BaselinePriorityCollector.CollectDemand(map, workTypes);
+        var proposals = BaselinePriorityOptimizer.Evaluate(pawns, demands, PriorityLocks, _baselineChangeTicks, tick);
+        if (mode == AutomationMode.Monitor)
+            return;
+
+        if (mode == AutomationMode.Recommend || !Find.PlaySettings.useWorkPriorities)
+        {
+            PendingBaselineProposals.AddRange(proposals);
+            return;
+        }
+
+        if (proposals.Count == 0)
+            return;
+
+        var colonists = new Dictionary<int, Pawn>();
+        foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+            colonists.Add(pawn.thingIDNumber, pawn);
+
+        foreach (var proposal in proposals)
+        {
+            var workType = DefDatabase<WorkTypeDef>.GetNamedSilentFail(proposal.WorkTypeDefName);
+            if (workType is null || !colonists.TryGetValue(proposal.PawnId, out var pawn) ||
+                pawn.workSettings is not { EverWork: true, Initialized: true } settings ||
+                PriorityLocks.IsLocked(proposal.PawnId, proposal.WorkTypeDefName) ||
+                pawn.WorkTypeIsDisabled(workType) || settings.GetPriority(workType) != proposal.CurrentPriority)
+            {
+                continue;
+            }
+
+            ApplyBaselinePriority(settings, workType, proposal);
+        }
+    }
+
+    internal void ApplyBaselinePriority(Pawn_WorkSettings settings, WorkTypeDef workType, WorkPriorityProposal proposal)
+    {
+        settings.SetPriority(workType, proposal.ProposedPriority);
+        _baselineChangeTicks[(proposal.PawnId, proposal.WorkTypeDefName)] = Find.TickManager.TicksGame;
     }
 
     public override void ExposeData()
@@ -75,6 +131,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
         {
             TraceBuffer.Clear();
             PendingBaselineProposals.Clear();
+            _baselineChangeTicks.Clear();
             LastUrgentEvaluationTick = null;
             LastForecastEvaluationTick = null;
         }

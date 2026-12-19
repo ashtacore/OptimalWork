@@ -43,6 +43,8 @@ internal sealed class BaselineProposalReviewWindow : Window
             Widgets.Label(new Rect(0f, 0f, rect.width - 30f, 32f), "Baseline priority proposals");
 
             var proposals = component.PendingBaselineProposals;
+            if (proposals.Count > 0 && !component.EffectivePolicy.CanRecommend(AutomationCategory.BaselinePriorities))
+                proposals.Clear();
             bool manualPriorities = Find.PlaySettings.useWorkPriorities;
             Text.Font = GameFont.Small;
             if (!manualPriorities)
@@ -66,7 +68,7 @@ internal sealed class BaselineProposalReviewWindow : Window
                 {
                     if (GetApplyBlocker(proposals[i], out var settings, out var workType) is null)
                     {
-                        settings!.SetPriority(workType!, proposals[i].ProposedPriority);
+                        component.ApplyBaselinePriority(settings!, workType!, proposals[i]);
                         proposals.RemoveAt(i);
                     }
                     else
@@ -129,7 +131,7 @@ internal sealed class BaselineProposalReviewWindow : Window
         var apply = new Rect(actionX, row.y + (RowHeight - ButtonHeight) / 2f, ActionWidth, ButtonHeight);
         if (Widgets.ButtonText(apply, "Apply", active: blocker is null))
         {
-            settings!.SetPriority(workType!, proposal.ProposedPriority);
+            component.ApplyBaselinePriority(settings!, workType!, proposal);
             return true;
         }
         if (blocker is not null)

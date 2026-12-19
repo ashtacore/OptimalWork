@@ -21,7 +21,13 @@ internal static class Program
             (nameof(PriorityLockStoreTests.CellLockProtectsOnlyItsPawnAndWorkType), PriorityLockStoreTests.CellLockProtectsOnlyItsPawnAndWorkType),
             (nameof(PriorityLockStoreTests.PawnLockProtectsAllCellsAndPreservesIndividualLocks), PriorityLockStoreTests.PawnLockProtectsAllCellsAndPreservesIndividualLocks),
             (nameof(PriorityLockStoreTests.TogglesReturnNewExplicitLockState), PriorityLockStoreTests.TogglesReturnNewExplicitLockState),
-            (nameof(PriorityLockStoreTests.ImportRestoresLocksAndSkipsMalformedCells), PriorityLockStoreTests.ImportRestoresLocksAndSkipsMalformedCells)
+            (nameof(PriorityLockStoreTests.ImportRestoresLocksAndSkipsMalformedCells), PriorityLockStoreTests.ImportRestoresLocksAndSkipsMalformedCells),
+            (nameof(BaselinePriorityOptimizerTests.ApproachingHarvestKeepsGrowingActiveWithoutIdleDemotion), BaselinePriorityOptimizerTests.ApproachingHarvestKeepsGrowingActiveWithoutIdleDemotion),
+            (nameof(BaselinePriorityOptimizerTests.BestSpecialistReceivesTopPriorityOverLowSkillPawn), BaselinePriorityOptimizerTests.BestSpecialistReceivesTopPriorityOverLowSkillPawn),
+            (nameof(BaselinePriorityOptimizerTests.CoverageInvariantAssignsBackupEvenWhenPawnHasHigherOtherSkill), BaselinePriorityOptimizerTests.CoverageInvariantAssignsBackupEvenWhenPawnHasHigherOtherSkill),
+            (nameof(BaselinePriorityOptimizerTests.HysteresisAndCooldownBlockMarginalPriorityThrashing), BaselinePriorityOptimizerTests.HysteresisAndCooldownBlockMarginalPriorityThrashing),
+            (nameof(BaselinePriorityOptimizerTests.LockedCellsAndLockedPawnsProduceZeroProposals), BaselinePriorityOptimizerTests.LockedCellsAndLockedPawnsProduceZeroProposals),
+            (nameof(BaselinePriorityOptimizerTests.DisabledWorkTypesAreNeverProposed), BaselinePriorityOptimizerTests.DisabledWorkTypesAreNeverProposed)
         ];
 
         int failures = 0;
