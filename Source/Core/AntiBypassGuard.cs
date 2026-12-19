@@ -5,9 +5,23 @@ namespace OptimalWork.Core;
 
 public sealed class AntiBypassGuard
 {
+    private const int PendingFallbackTtl = 60_000;
+    private readonly Dictionary<string, int> pendingFallbacks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SkillRoutingDecision> guards = new(StringComparer.Ordinal);
 
-    public void SetGuard(SkillRoutingDecision decision) => guards[decision.TaskKey] = decision;
+    public void SetGuard(SkillRoutingDecision decision)
+    {
+        pendingFallbacks.Remove(decision.TaskKey);
+        guards[decision.TaskKey] = decision;
+    }
+
+    public bool TryConsumePendingFallback(string taskKey) => pendingFallbacks.Remove(taskKey);
+
+    private void ExpireGuard(SkillRoutingDecision decision)
+    {
+        guards.Remove(decision.TaskKey);
+        pendingFallbacks[decision.TaskKey] = decision.GuardExpiresTick;
+    }
 
     public SkillRoutingDecision? TryGetActiveGuard(string taskKey, int currentTick)
     {
@@ -16,7 +30,7 @@ public sealed class AntiBypassGuard
         if (currentTick < decision.GuardExpiresTick)
             return decision;
 
-        RemoveGuard(taskKey);
+        ExpireGuard(decision);
         return null;
     }
 
@@ -36,12 +50,22 @@ public sealed class AntiBypassGuard
 
     public void PruneExpired(int currentTick)
     {
-        foreach (var (key, decision) in guards)
+        foreach (var decision in guards.Values)
         {
             if (currentTick >= decision.GuardExpiresTick)
-                guards.Remove(key);
+                ExpireGuard(decision);
+        }
+
+        foreach (var (key, expiredTick) in pendingFallbacks)
+        {
+            if ((long)currentTick - expiredTick >= PendingFallbackTtl)
+                pendingFallbacks.Remove(key);
         }
     }
 
-    public void Clear() => guards.Clear();
+    public void Clear()
+    {
+        guards.Clear();
+        pendingFallbacks.Clear();
+    }
 }

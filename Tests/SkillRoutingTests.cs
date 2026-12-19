@@ -58,9 +58,174 @@ internal static class SkillRoutingTests
         ];
         Program.Require(SkillRoutingPlanner.SelectWorker(task, workers, 0) is
             { PreferredPawnId: 1, IsApprenticeRoute: false }, "The off-duty skilled backup should count toward coverage.");
-        workers[1] = workers[1] with { SkillLevel = 7 };
+        workers[1] = workers[1] with { IsAssignedToWorkType = false };
+        Program.Require(SkillRoutingPlanner.SelectWorker(task, workers, 0) is
+            { PreferredPawnId: 3, IsApprenticeRoute: true }, "A skilled worker with the work type disabled should not count.");
+        workers[1] = workers[1] with { SkillLevel = 7, IsAssignedToWorkType = true };
         Program.Require(SkillRoutingPlanner.SelectWorker(task, workers, 0) is
             { PreferredPawnId: 3, IsApprenticeRoute: true }, "Training should resume when coverage is below target.");
+    }
+
+    internal static void PrisonerOperationRequiresOptInUnlessHighStakes()
+    {
+        var task = new ManagedSkillTask("prisoner bill", "Medicine", TaskStakes.LowStakes, true, 0, 20, 8, 2,
+            AllowLowStakesRouting: false);
+        SkillWorkerSnapshot[] workers =
+        [
+            new(1, "Specialist", 16, PassionTier.None, 1.2, true, true, 8),
+            new(2, "Apprentice", 5, PassionTier.Major, 0.6, true, true, 2)
+        ];
+        int probes = 0;
+        var decision = SkillRoutingPlanner.SelectVerifiedWorker(task, workers, 0, _ => ++probes > 0, 3, out _);
+        Program.Require(decision is null && probes == 0, "Leave an unopted prisoner operation to vanilla without probing.");
+
+        var harvest = SkillStakesClassifier.Classify(new(false, false, true, false, true, false));
+        Program.Require(SkillRoutingPlanner.SelectWorker(task with { Stakes = harvest }, workers, 0) is
+            { PreferredPawnId: 1, IsApprenticeRoute: false }, "Scarce-organ harvest must still favor the specialist.");
+        Program.Require(SkillRoutingPlanner.SelectWorker(task with { AllowLowStakesRouting = true }, workers, 0) is
+            { PreferredPawnId: 2, IsApprenticeRoute: true }, "An opted-in low-stakes operation may train the apprentice.");
+    }
+
+    internal static void UniqueIngredientAccessSelectsAndRevalidatesBackupDoctor()
+    {
+        var task = new ManagedSkillTask("implant", "Medicine", TaskStakes.HighStakes, true, 0, 20, 8, 2);
+        SkillWorkerSnapshot[] workers =
+        [
+            new(1, "Specialist", 17, PassionTier.None, 1.3, true, true, 1),
+            new(2, "Backup", 10, PassionTier.None, 1.0, true, true, 4)
+        ];
+        bool backupCanReachUniqueIngredient = true;
+        bool CanStart(int id) => id == 2 && backupCanReachUniqueIngredient;
+
+        var decision = SkillRoutingPlanner.SelectVerifiedWorker(task, workers, 0, CanStart, 3, out bool exhausted)
+            ?? throw new System.InvalidOperationException("Select the backup who can reach the unique ingredient.");
+        Program.Require(decision.PreferredPawnId == 2 && !exhausted, "Skip the specialist who cannot reach the unique ingredient.");
+        var guard = new AntiBypassGuard();
+        guard.SetGuard(decision);
+        Program.Require(guard.ShouldDeferPawn(task.TaskKey, 1, 1, CanStart), "Defer while the backup can still start.");
+        backupCanReachUniqueIngredient = false;
+        Program.Require(!guard.ShouldDeferPawn(task.TaskKey, 1, 2, CanStart) &&
+            guard.TryGetActiveGuard(task.TaskKey, 2) is null, "Release the guard when the backup loses access.");
+    }
+
+    internal static void ExpiredGuardLetsLatePollThroughOnceAndPrunesVanishedTasks()
+    {
+        var guard = new AntiBypassGuard();
+        var decision = new SkillRoutingDecision("late poll", 1, "Preferred worker", false, "Specialist", 900);
+        guard.SetGuard(decision);
+        guard.SetGuard(decision with { TaskKey = "vanished task" });
+        guard.PruneExpired(960);
+        Program.Require(guard.TryGetActiveGuard(decision.TaskKey, 1050) is null &&
+            guard.TryConsumePendingFallback(decision.TaskKey), "The first late poll must pass through after periodic pruning.");
+        Program.Require(!guard.TryConsumePendingFallback(decision.TaskKey), "Fallback must be consumed only once.");
+
+        guard.SetGuard(decision with { TaskKey = "poll detects expiry" });
+        Program.Require(guard.TryGetActiveGuard("poll detects expiry", 1050) is null &&
+            guard.TryConsumePendingFallback("poll detects expiry"), "A poll that discovers expiry must get the same fallback.");
+        guard.PruneExpired(60_900);
+        Program.Require(!guard.TryConsumePendingFallback("vanished task"), "Stale fallback for a vanished task must be removed.");
+    }
+
+    internal static void MinorTendingTrainsApprenticesAndLeavesProtectedTendingAlone()
+    {
+        var task = new ManagedSkillTask("tend:1", "Medicine", TaskStakes.LowStakes, true, 0, 20, 8, 2);
+        SkillWorkerSnapshot[] workers =
+        [
+            new(1, "Doctor", 15, PassionTier.None, 1.2, true, true, 1),
+            new(2, "Apprentice", 5, PassionTier.Major, 0.6, true, true, 3)
+        ];
+        SkillRoutingDecision? RouteTend(bool forced = false, bool selfTend = false, bool humanlike = true,
+            bool emergency = false, float bleedRate = 0f, bool urgentCondition = false, bool hasMedicalClaim = false) =>
+            SkillRoutingPlanner.CanRouteMinorTend(forced, selfTend, humanlike, emergency, bleedRate, urgentCondition,
+                hasMedicalClaim) ? SkillRoutingPlanner.SelectWorker(task, workers, 0) : null;
+
+        Program.Require(RouteTend() is { PreferredPawnId: 2, IsApprenticeRoute: true },
+            "Ordinary minor tending should train the apprentice.");
+        Program.Require(RouteTend(forced: true) is null, "Forced tending must stay with the selected doctor.");
+        Program.Require(RouteTend(selfTend: true) is null, "Self-tend must remain available.");
+        Program.Require(RouteTend(humanlike: false) is null, "This routing should leave animal tending alone.");
+        Program.Require(RouteTend(emergency: true) is null, "The emergency work giver must retain control.");
+        Program.Require(RouteTend(bleedRate: 0.011f) is null, "A bleeding patient must bypass training.");
+        Program.Require(RouteTend(urgentCondition: true) is null, "A life-threatening condition must bypass training.");
+        Program.Require(RouteTend(hasMedicalClaim: true) is null, "A medical triage claim must retain control.");
+    }
+
+    internal static void WorkTypeTargetsOverrideDefaultAndClampToSupportedLevels()
+    {
+        var targets = new System.Collections.Generic.Dictionary<string, int>
+        {
+            ["Construction"] = 8,
+            ["Medicine"] = 12,
+            ["TooLow"] = 1,
+            ["TooHigh"] = 20
+        };
+        int Resolve(string workType) => SkillTargetResolver.ResolveBackupSkillTarget(workType, 10, targets);
+        Program.Require(Resolve("Construction") == 8 && Resolve("Medicine") == 12 && Resolve("Crafting") == 10,
+            "Work types should resolve their own targets and inherit the shared default when unset.");
+        Program.Require(targets.Remove("Medicine") && Resolve("Medicine") == 10, "Reset should restore inheritance.");
+        Program.Require(Resolve("TooLow") == 4 && Resolve("TooHigh") == 16 &&
+            SkillTargetResolver.ResolveBackupSkillTarget("Crafting", 18, null) == 16,
+            "Both loaded overrides and the inherited target must stay within the supported range.");
+    }
+
+    internal static void FrameStakesUseAdjustedCostAndScarceStock()
+    {
+        static TaskStakes Classify(params MaterialCostSnapshot[] materials) =>
+            SkillStakesClassifier.Classify(new(false, false, false,
+                SkillStakesClassifier.EvaluateRareMaterial(materials), true, false));
+
+        Program.Require(Classify(new MaterialCostSnapshot(50, 1.0, 100)) == TaskStakes.HighStakes,
+            "A small-volume silver wall has 50 units of adjusted material cost.");
+        Program.Require(Classify(new MaterialCostSnapshot(5, 9.0, 100)) == TaskStakes.HighStakes,
+            "Plasteel's total material value warrants specialist routing.");
+        foreach (double price in new[] { 0.9, 1.2, 1.9 })
+        {
+            Program.Require(Classify(new MaterialCostSnapshot(5, price, 0)) == TaskStakes.LowStakes &&
+                Classify(new MaterialCostSnapshot(5, price, 10)) == TaskStakes.LowStakes,
+                "Cheap stone, wood and steel walls stay low stakes even with no spare stock.");
+        }
+
+        Program.Require(Classify(new(10, 2, 9), new(5, 1, 5)) == TaskStakes.HighStakes &&
+            Classify(new(10, 2, 10), new(5, 1, 5)) == TaskStakes.LowStakes,
+            "A nearly depleted reserve raises stakes for a meaningful part of a moderately priced frame.");
+        Program.Require(Classify(new MaterialCostSnapshot(2, 5, 1)) == TaskStakes.HighStakes &&
+            Classify(new MaterialCostSnapshot(2, 5, 2)) == TaskStakes.LowStakes,
+            "A costly unit with insufficient stock raises stakes even at low total cost.");
+    }
+
+    internal static void MissingMaterialsExhaustProbeBudgetAndLeaveTheTaskToVanilla()
+    {
+        var task = new ManagedSkillTask("bill", "Crafting", TaskStakes.HighStakes, true, 0, 20, 8, 2);
+        var workers = new SkillWorkerSnapshot[6];
+        for (int i = 0; i < workers.Length; i++)
+            workers[i] = new(i + 1, "Worker", 15 - i, PassionTier.None, 1.0, true, true, 1);
+
+        var probed = new System.Collections.Generic.List<int>();
+        bool CanStart(int id)
+        {
+            probed.Add(id);
+            return false;
+        }
+
+        var decision = SkillRoutingPlanner.SelectVerifiedWorker(task, workers, 0, CanStart, 3, out bool exhausted);
+        Program.Require(decision is null && exhausted && probed.Count == 3 &&
+            probed[0] == 1 && probed[1] == 2 && probed[2] == 3,
+            "Missing materials must leave the task to vanilla after checking only the top three workers.");
+    }
+
+    internal static void FasterLearnerWinsBetweenEquallyPassionateApprentices()
+    {
+        var task = new ManagedSkillTask("bill", "Crafting", TaskStakes.LowStakes, true, 0, 20, 8, 2);
+        SkillWorkerSnapshot[] workers =
+        [
+            new(1, "Saturated apprentice", 6, PassionTier.Minor, 0.6, true, true, 1, LearningRateFactor: 0.2),
+            new(2, "Unsaturated apprentice", 4, PassionTier.Minor, 0.4, true, true, 3, LearningRateFactor: 1.0)
+        ];
+        Program.Require(SkillRoutingPlanner.SelectWorker(task, workers, 0) is
+            { PreferredPawnId: 2, IsApprenticeRoute: true }, "Learning speed should beat skill and distance at equal passion.");
+        workers[0] = workers[0] with { Passion = PassionTier.Major };
+        Program.Require(SkillRoutingPlanner.SelectWorker(task, workers, 0) is
+            { PreferredPawnId: 1, IsApprenticeRoute: true }, "Passion should still take precedence over learning speed.");
     }
 
     internal static void AntiBypassGuardDefersWrongPawnUnderBothPollingOrdersAndFallsBackOnExpiryOrUnavailability()

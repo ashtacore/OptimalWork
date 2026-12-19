@@ -20,6 +20,7 @@ public sealed class OptimalWorkSettings : ModSettings
     public bool AllowEmergencyInterrupts;
     public int MaxEmergencyDoctors;
     public int BackupSkillTarget = 8;
+    public Dictionary<string, int> WorkTypeBackupSkillTargets = new();
     public int DesiredBackupCount = 2;
     public bool ShowStatusPanel = true;
 
@@ -61,8 +62,18 @@ public sealed class OptimalWorkSettings : ModSettings
         Scribe_Values.Look(ref AllowEmergencyInterrupts, "allowEmergencyInterrupts", false);
         Scribe_Values.Look(ref MaxEmergencyDoctors, "maxEmergencyDoctors", 0);
         Scribe_Values.Look(ref BackupSkillTarget, "backupSkillTarget", 8);
+        Scribe_Collections.Look(ref WorkTypeBackupSkillTargets, "workTypeBackupSkillTargets", LookMode.Value, LookMode.Value);
+        WorkTypeBackupSkillTargets ??= new Dictionary<string, int>();
+        if (Scribe.mode == LoadSaveMode.LoadingVars)
+        {
+            foreach (string workType in new List<string>(WorkTypeBackupSkillTargets.Keys))
+            {
+                WorkTypeBackupSkillTargets[workType] = SkillTargetResolver.ResolveBackupSkillTarget(
+                    workType, BackupSkillTarget, WorkTypeBackupSkillTargets);
+            }
+        }
         Scribe_Values.Look(ref DesiredBackupCount, "desiredBackupCount", 2);
-        BackupSkillTarget = Math.Clamp(BackupSkillTarget, 4, 16);
+        BackupSkillTarget = Math.Clamp(BackupSkillTarget, SkillTargetResolver.MinTarget, SkillTargetResolver.MaxTarget);
         DesiredBackupCount = Math.Clamp(DesiredBackupCount, 1, 4);
         Scribe_Values.Look(ref ShowStatusPanel, "showStatusPanel", true);
     }

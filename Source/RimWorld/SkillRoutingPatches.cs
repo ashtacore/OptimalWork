@@ -23,6 +23,16 @@ internal static class SkillRoutingPatches
         }
     }
 
+    internal static void AfterTendEligibility(WorkGiver_TendOther_Humanlike __instance, Pawn __0, Thing __1,
+        bool __2, bool __runOriginal, ref bool __result)
+    {
+        if (__runOriginal && __result && __1 is Pawn patient &&
+            SkillRoutingAdapter.ShouldDeferTend(__0, patient, __instance, __2 || FloatMenuMakerMap.makingFor == __0))
+        {
+            __result = false;
+        }
+    }
+
     internal static void BeforeBillScan(WorkGiver_DoBill __instance, Pawn __0, IBillGiver __1, bool __2,
         out BillScan __state)
     {

@@ -71,13 +71,22 @@ public static class OptimalWorkBootstrap
     {
         RequireHarmony3();
 
-        var frameParameters = new[] { typeof(Pawn), typeof(Thing), typeof(bool) };
+        var scannerParameters = new[] { typeof(Pawn), typeof(Thing), typeof(bool) };
         var frameEligibility = AccessTools.Method(typeof(WorkGiver_ConstructFinishFrames),
-            nameof(WorkGiver_Scanner.HasJobOnThing), frameParameters);
+            nameof(WorkGiver_Scanner.HasJobOnThing), scannerParameters);
         if (frameEligibility is null || frameEligibility.DeclaringType != typeof(WorkGiver_Scanner) ||
             frameEligibility.ReturnType != typeof(bool))
         {
             throw new MissingMethodException("Expected finish-frame eligibility to inherit WorkGiver_Scanner.HasJobOnThing.");
+        }
+
+        // RimWorld 1.7.5041 declares the humanlike override on this class.
+        var tendEligibility = AccessTools.Method(typeof(WorkGiver_TendOther_Humanlike),
+            nameof(WorkGiver_Tend.HasJobOnThing), scannerParameters);
+        if (tendEligibility is null || tendEligibility.DeclaringType != typeof(WorkGiver_TendOther_Humanlike) ||
+            tendEligibility.ReturnType != typeof(bool))
+        {
+            throw new MissingMethodException("Expected WorkGiver_TendOther_Humanlike.HasJobOnThing(Pawn, Thing, bool) returning bool.");
         }
 
         var billEligibility = AccessTools.Method(typeof(Bill), nameof(Bill.PawnAllowedToStartAnew), new[] { typeof(Pawn) });
@@ -110,6 +119,8 @@ public static class OptimalWorkBootstrap
                 postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterBillEligibility)));
             harmony.Patch(frameEligibility,
                 postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterFrameEligibility)));
+            harmony.Patch(tendEligibility,
+                postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterTendEligibility)));
         }
         catch
         {

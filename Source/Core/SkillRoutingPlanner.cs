@@ -1,41 +1,105 @@
+using System;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace OptimalWork.Core;
 
 public static class SkillRoutingPlanner
 {
+    public static bool CanRouteMinorTend(bool forced, bool selfTend, bool humanlike, bool emergency,
+        float bleedRate, bool urgentCondition, bool hasMedicalClaim) =>
+        !forced && !selfTend && humanlike && !emergency && bleedRate <= 0.01f && !urgentCondition && !hasMedicalClaim;
+
     public static SkillRoutingDecision? SelectWorker(ManagedSkillTask task,
-        IReadOnlyList<SkillWorkerSnapshot> allColonyWorkers, int currentTick, int guardDurationTicks = 900)
+        IReadOnlyList<SkillWorkerSnapshot> allColonyWorkers, int currentTick, int guardDurationTicks = 900) =>
+        SelectVerifiedWorker(task, allColonyWorkers, currentTick, static _ => true, 1, out _, guardDurationTicks);
+
+    public static SkillRoutingDecision? SelectVerifiedWorker(ManagedSkillTask task,
+        IReadOnlyList<SkillWorkerSnapshot> allColonyWorkers, int currentTick, Func<int, bool> canStart,
+        int maxStartProbes, out bool probeBudgetExhausted, int guardDurationTicks = 900)
     {
-        var eligible = allColonyWorkers.Where(worker => worker.MeetsHardRequirement && worker.IsAvailableNow &&
-            worker.SkillLevel >= task.MinSkillRequired && worker.SkillLevel <= task.MaxSkillAllowed);
-        if (task.Stakes == TaskStakes.HighStakes)
+        probeBudgetExhausted = false;
+        bool highStakes = task.Stakes == TaskStakes.HighStakes;
+        if (!CanRouteTask(task.Stakes, task.AllowLowStakesRouting))
+            return null;
+
+        int trainedWorkers = 0;
+        var eligible = new List<SkillWorkerSnapshot>();
+        for (int i = 0; i < allColonyWorkers.Count; i++)
         {
-            var specialist = eligible.OrderByDescending(worker => worker.EffectivenessScore)
-                .ThenByDescending(worker => worker.SkillLevel).ThenBy(worker => worker.DistanceToTarget)
-                .ThenBy(worker => worker.PawnId).FirstOrDefault();
-            return Decide(specialist, false, "Best available specialist");
+            var worker = allColonyWorkers[i];
+            if (!worker.IsAssignedToWorkType)
+                continue;
+
+            if (worker.SkillLevel >= task.BackupSkillTarget)
+                trainedWorkers++;
+            if (worker.MeetsHardRequirement && worker.IsAvailableNow &&
+                worker.SkillLevel >= task.MinSkillRequired && worker.SkillLevel <= task.MaxSkillAllowed)
+            {
+                eligible.Add(worker);
+            }
         }
 
-        if (task.AwardsSkillXp &&
-            allColonyWorkers.Count(worker => worker.SkillLevel >= task.BackupSkillTarget) < task.DesiredBackupCount)
+        bool needsTraining = !highStakes && task.AwardsSkillXp && trainedWorkers < task.DesiredBackupCount;
+        bool IsApprentice(SkillWorkerSnapshot worker) => needsTraining && worker.SkillLevel < task.BackupSkillTarget;
+
+        eligible.Sort((left, right) =>
         {
-            // None sorts after every passion tier, so it is considered only as a fallback.
-            var apprentice = eligible.Where(worker => worker.SkillLevel < task.BackupSkillTarget)
-                .OrderByDescending(worker => worker.Passion).ThenByDescending(worker => worker.SkillLevel)
-                .ThenBy(worker => worker.DistanceToTarget).ThenBy(worker => worker.PawnId).FirstOrDefault();
-            if (apprentice is not null)
-                return Decide(apprentice, true, "Build backup skill coverage");
+            bool leftApprentice = IsApprentice(left);
+            int byRoute = IsApprentice(right).CompareTo(leftApprentice);
+            if (byRoute != 0)
+                return byRoute;
+
+            if (leftApprentice)
+            {
+                int byPassion = ((int)right.Passion).CompareTo((int)left.Passion);
+                if (byPassion != 0)
+                    return byPassion;
+                int byLearningRate = right.LearningRateFactor.CompareTo(left.LearningRateFactor);
+                if (byLearningRate != 0)
+                    return byLearningRate;
+            }
+            else if (!highStakes)
+            {
+                int byDistance = left.DistanceToTarget.CompareTo(right.DistanceToTarget);
+                if (byDistance != 0)
+                    return byDistance;
+            }
+
+            if (!leftApprentice)
+            {
+                int byEffectiveness = right.EffectivenessScore.CompareTo(left.EffectivenessScore);
+                if (byEffectiveness != 0)
+                    return byEffectiveness;
+            }
+
+            int bySkill = right.SkillLevel.CompareTo(left.SkillLevel);
+            if (bySkill != 0)
+                return bySkill;
+            int byRemainingDistance = left.DistanceToTarget.CompareTo(right.DistanceToTarget);
+            return byRemainingDistance != 0 ? byRemainingDistance : left.PawnId.CompareTo(right.PawnId);
+        });
+
+        for (int i = 0; i < eligible.Count; i++)
+        {
+            if (i >= maxStartProbes)
+            {
+                probeBudgetExhausted = true;
+                return null;
+            }
+
+            var worker = eligible[i];
+            if (!canStart(worker.PawnId))
+                continue;
+
+            bool apprentice = IsApprentice(worker);
+            string reason = highStakes ? "Best available specialist" :
+                apprentice ? "Build backup skill coverage" : "Closest available worker";
+            return new(task.TaskKey, worker.PawnId, worker.PawnName, apprentice, reason, currentTick + guardDurationTicks);
         }
 
-        var closest = eligible.OrderBy(worker => worker.DistanceToTarget)
-            .ThenByDescending(worker => worker.EffectivenessScore).ThenByDescending(worker => worker.SkillLevel)
-            .ThenBy(worker => worker.PawnId).FirstOrDefault();
-        return Decide(closest, false, "Closest available worker");
-
-        SkillRoutingDecision? Decide(SkillWorkerSnapshot? worker, bool apprentice, string reason) =>
-            worker is null ? null : new(task.TaskKey, worker.PawnId, worker.PawnName, apprentice, reason,
-                currentTick + guardDurationTicks);
+        return null;
     }
+
+    public static bool CanRouteTask(TaskStakes stakes, bool allowLowStakesRouting) =>
+        stakes == TaskStakes.HighStakes || allowLowStakesRouting;
 }

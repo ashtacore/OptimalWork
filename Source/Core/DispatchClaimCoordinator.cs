@@ -133,6 +133,10 @@ public sealed class DispatchClaimCoordinator
         return false;
     }
 
+    public bool HasActiveClaim(DispatchTargetKey target, AutomationCategory category, int currentTick) =>
+        byTarget.TryGetValue(TargetIdentity(target), out var claim) && claim.Order.Category == category &&
+        (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim));
+
     public bool IsTargetClaimedByOther(DispatchTargetKey target, int pawnId, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
         claim.Order.PawnId != pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim));

@@ -31,6 +31,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public List<WorkPriorityProposal> PendingBaselineProposals { get; } = new();
     public DispatchClaimCoordinator Claims { get; } = new();
     public AntiBypassGuard SkillGuards { get; } = new();
+    // Short cooldown after a failed start probe. Expired guards track their fallback independently.
     internal Dictionary<string, int> SkillRoutingRetryTicks { get; } = new();
     public List<ColonyBlockerAlert> ActiveFuelAlerts { get; } = new();
     public List<ColonyBlockerAlert> ActiveFoodAlerts { get; } = new();
