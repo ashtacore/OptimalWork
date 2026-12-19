@@ -16,7 +16,7 @@ internal static class WorkTabOverlayPatch
     internal static void BeforeWorkBox(float x, float y, Pawn? p, WorkTypeDef? wType)
     {
         if (Event.current is not { type: EventType.MouseDown, button: 1, shift: true } mouseEvent ||
-            p?.Map is not Map map || map != Find.CurrentMap || wType is null ||
+            p?.MapHeld is not Map map || map != Find.CurrentMap || wType is null ||
             !Mouse.IsOver(new Rect(x, y, WidgetsWork.WorkBoxSize, WidgetsWork.WorkBoxSize)))
         {
             return;
@@ -35,7 +35,7 @@ internal static class WorkTabOverlayPatch
     internal static void AfterWorkBox(float x, float y, Pawn? p, WorkTypeDef? wType, bool __runOriginal)
     {
         if (!__runOriginal || Event.current?.type != EventType.Repaint ||
-            p?.Map is not Map map || map != Find.CurrentMap || wType is null ||
+            p?.MapHeld is not Map map || map != Find.CurrentMap || wType is null ||
             map.GetComponent<OptimalWorkMapComponent>() is not { } component)
         {
             return;
@@ -48,7 +48,8 @@ internal static class WorkTabOverlayPatch
         try
         {
             GUI.color = Color.white;
-            if (p.skills is { } skills && wType.relevantSkills is { Count: > 0 } relevantSkills)
+            if (!p.WorkTypeIsDisabled(wType) &&
+                p.skills is { } skills && wType.relevantSkills is { Count: > 0 } relevantSkills)
             {
                 SkillSamples.Clear();
                 foreach (var skillDef in relevantSkills)
@@ -69,8 +70,8 @@ internal static class WorkTabOverlayPatch
                 if (summary.HasSkill)
                 {
                     Text.Font = GameFont.Tiny;
-                    Text.Anchor = TextAnchor.LowerRight;
-                    Widgets.Label(new Rect(box.xMax - 15f, box.yMax - 15f, 14f, 15f),
+                    Text.Anchor = TextAnchor.LowerLeft;
+                    Widgets.Label(new Rect(x + 1f, box.yMax - 15f, 15f, 15f),
                         summary.AverageLevel.ToStringCached());
 
                     var icon = summary.MaxPassion switch
@@ -80,7 +81,7 @@ internal static class WorkTabOverlayPatch
                         _ => null
                     };
                     if (icon is not null)
-                        GUI.DrawTexture(new Rect(x + 1f, box.yMax - 10f, 9f, 9f), icon);
+                        GUI.DrawTexture(new Rect(x + 1f, y + 1f, 9f, 9f), icon);
                 }
             }
 
