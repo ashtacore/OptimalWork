@@ -1,4 +1,5 @@
 using System;
+using OptimalWork.Core;
 using UnityEngine;
 using Verse;
 
@@ -17,6 +18,8 @@ public sealed class OptimalWorkMod : Mod
     }
 
     public override string SettingsCategory() => "OptimalWork";
+
+    internal AutomationMode GlobalMode => settings.GlobalMode;
 
     public override void DoSettingsWindowContents(Rect inRect)
     {
