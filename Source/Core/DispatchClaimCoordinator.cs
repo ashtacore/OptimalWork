@@ -86,6 +86,21 @@ public sealed class DispatchClaimCoordinator
             ? claim
             : null;
 
+    public bool ValidatePassMembership(ActiveDispatchClaim claim, bool isWorkGiverInPass, int currentTick)
+    {
+        if (!TryGetLiveClaim(claim.Order.OrderId, currentTick, out var liveClaim) ||
+            !ReferenceEquals(liveClaim, claim))
+        {
+            return false;
+        }
+
+        if (isWorkGiverInPass)
+            return true;
+
+        ReleaseClaim(claim.Order.OrderId, false, currentTick);
+        return false;
+    }
+
     public bool IsTargetClaimedByOther(DispatchTargetKey target, int pawnId, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
         claim.Order.PawnId != pawnId && claim.Order.ExpiresTick > currentTick;
@@ -131,9 +146,18 @@ public sealed class DispatchClaimCoordinator
 
 public static class EmergencyInterruptPolicy
 {
-    public static bool CanInterrupt(InterruptEvaluationInput input) =>
+    public static bool CanManuallyStop(int claimedJobId, int? currentJobId, JobStopProtection protection) =>
+        currentJobId == claimedJobId && CanStop(protection);
+
+    public static bool CanInterrupt(InterruptEvaluationInput input, bool replacementReady) =>
+        replacementReady && CanConsiderInterrupt(input);
+
+    internal static bool CanConsiderInterrupt(InterruptEvaluationInput input) =>
         input.InterruptsEnabled && input.OrderUrgency >= DispatchUrgency.Critical &&
-        !input.IsDrafted && !input.IsInMentalState && !input.IsPlayerForcedJob &&
-        !input.HasQueuedJobs && !input.HasCriticalNeed && input.IsResumableJob &&
+        CanStop(input.Protection) && !input.HasCriticalNeed && input.IsResumableJob &&
         (input.LastInterruptTick < 0 || (long)input.CurrentTick - input.LastInterruptTick >= input.CooldownTicks);
+
+    private static bool CanStop(JobStopProtection protection) =>
+        !protection.IsDrafted && !protection.IsInMentalState && !protection.IsPlayerForcedJob &&
+        !protection.HasQueuedJobs && !protection.IsProtectedJob;
 }

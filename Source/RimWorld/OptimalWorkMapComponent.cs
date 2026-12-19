@@ -15,6 +15,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
     private CategoryModeOverride modeOverride;
     private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
     private readonly DispatchStatusPanel statusPanel = new();
+    private readonly Dictionary<int, Thing> dispatchThingsById = new();
+    private int? dispatchThingsState;
 
     public OptimalWorkMapComponent(Map map) : base(map)
     {
@@ -61,6 +63,12 @@ public sealed class OptimalWorkMapComponent : MapComponent
         if (LastUrgentEvaluationTick is not int urgentTick || tick - urgentTick >= UrgentIntervalTicks)
         {
             LastUrgentEvaluationTick = tick;
+            if (dispatchThingsState is int state &&
+                state != map.listerThings.StateHashOfGroup(ThingRequestGroup.Everything))
+            {
+                dispatchThingsById.Clear();
+                dispatchThingsState = null;
+            }
             EvaluateDispatchClaims(tick);
         }
 
@@ -80,6 +88,40 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 return pawn;
 
         return null;
+    }
+
+    internal LocalTargetInfo ResolveDispatchTarget(DispatchTargetKey target)
+    {
+        var cell = new IntVec3(target.CellX, 0, target.CellZ);
+        if (target.Kind == DispatchTargetKind.Cell)
+            return cell.InBounds(map) ? cell : LocalTargetInfo.Invalid;
+        if (target.Kind != DispatchTargetKind.Thing)
+            return LocalTargetInfo.Invalid;
+
+        if (cell.InBounds(map))
+            foreach (var thing in map.thingGrid.ThingsAt(cell))
+                if (Matches(thing))
+                    return thing;
+
+        if (dispatchThingsById.TryGetValue(target.ThingId, out var cached) && Matches(cached))
+            return cached;
+
+        // Movement doesn't change Thing identity. Refresh misses on lister membership changes.
+        var lister = map.listerThings;
+        int state = lister.StateHashOfGroup(ThingRequestGroup.Everything);
+        if (dispatchThingsState != state)
+        {
+            dispatchThingsById.Clear();
+            foreach (var thing in lister.AllThings)
+                dispatchThingsById[thing.thingIDNumber] = thing;
+            dispatchThingsState = state;
+        }
+
+        return dispatchThingsById.TryGetValue(target.ThingId, out var found) && Matches(found)
+            ? found
+            : LocalTargetInfo.Invalid;
+
+        bool Matches(Thing thing) => thing.Spawned && thing.Map == map && thing.thingIDNumber == target.ThingId;
     }
 
     private void EvaluateDispatchClaims(int tick)
@@ -105,7 +147,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 continue;
             }
 
-            if (!interruptsEnabled || !claim.Accepted || claim.Dispatched ||
+            if (!claim.Accepted || claim.Dispatched)
+                continue;
+
+            var scanner = WorkDispatchHook.GetScannerInPass(pawn, Claims, claim, order.AllowEmergencyPass, tick);
+            if (scanner is null || !interruptsEnabled ||
                 order.Urgency < DispatchUrgency.Critical || !claim.CanExecute(policy) ||
                 !WorkDispatchHook.CanSelectWork(pawn))
             {
@@ -114,14 +160,12 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
             var input = JobInterruptGuard.Evaluate(pawn, order, interruptsEnabled, tick,
                 Claims.GetLastInterruptTick(order.PawnId), EmergencyInterruptCooldownTicks);
-            if (!EmergencyInterruptPolicy.CanInterrupt(input))
+            if (!EmergencyInterruptPolicy.CanConsiderInterrupt(input))
                 continue;
 
-            if (!WorkDispatchHook.HasEligibleTarget(pawn, map, order))
-            {
-                Claims.ReleaseClaim(order.OrderId, false, tick);
+            bool replacementReady = WorkDispatchHook.HasReadyReplacement(pawn, this, order, scanner);
+            if (!EmergencyInterruptPolicy.CanInterrupt(input, replacementReady))
                 continue;
-            }
 
             Claims.RecordInterrupt(order.PawnId, tick);
             pawn.jobs.EndCurrentJob(JobCondition.InterruptForced);
@@ -193,6 +237,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
         {
             TraceBuffer.Clear();
             Claims.Clear();
+            dispatchThingsById.Clear();
+            dispatchThingsState = null;
             PendingBaselineProposals.Clear();
             _baselineChangeTicks.Clear();
             LastUrgentEvaluationTick = null;

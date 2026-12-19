@@ -72,32 +72,89 @@ internal static class DispatchClaimCoordinatorTests
     public static void InterruptPolicyBlocksPlayerForcedDraftedQueuedAndCriticalNeeds()
     {
         var input = InterruptInput();
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { IsPlayerForcedJob = true }), "Player-forced work is protected.");
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { IsDrafted = true }), "Drafted pawns are protected.");
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { HasQueuedJobs = true }), "Queued work is protected.");
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { HasCriticalNeed = true }), "Critical needs are protected.");
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { IsInMentalState = true }), "Mental states are protected.");
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { IsResumableJob = false }), "Non-resumable jobs are protected.");
+        Require(!CanInterrupt(input with { Protection = input.Protection with { IsPlayerForcedJob = true } }),
+            "Player-forced work is protected.");
+        Require(!CanInterrupt(input with { Protection = input.Protection with { IsDrafted = true } }),
+            "Drafted pawns are protected.");
+        Require(!CanInterrupt(input with { Protection = input.Protection with { HasQueuedJobs = true } }),
+            "Queued work is protected.");
+        Require(!CanInterrupt(input with { HasCriticalNeed = true }), "Critical needs are protected.");
+        Require(!CanInterrupt(input with { Protection = input.Protection with { IsInMentalState = true } }),
+            "Mental states are protected.");
+        Require(!CanInterrupt(input with { IsResumableJob = false }), "Non-resumable jobs are protected.");
     }
 
     public static void InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown()
     {
         var claims = new DispatchClaimCoordinator();
         var input = InterruptInput() with { LastInterruptTick = claims.GetLastInterruptTick(1) };
-        Require(EmergencyInterruptPolicy.CanInterrupt(input), "A pawn with no prior interrupt should be eligible.");
+        Require(CanInterrupt(input), "A pawn with no prior interrupt should be eligible.");
 
         claims.RecordInterrupt(1, 300);
         input = input with { LastInterruptTick = claims.GetLastInterruptTick(1) };
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { CurrentTick = 399 }), "The cooldown must elapse.");
-        Require(EmergencyInterruptPolicy.CanInterrupt(input with { CurrentTick = 400 }), "A critical order can interrupt at the boundary.");
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { OrderUrgency = DispatchUrgency.High }), "High urgency does not justify interruption.");
-        Require(!EmergencyInterruptPolicy.CanInterrupt(input with { InterruptsEnabled = false }), "Interrupts require opt-in.");
+        Require(!CanInterrupt(input with { CurrentTick = 399 }), "The cooldown must elapse.");
+        Require(CanInterrupt(input with { CurrentTick = 400 }), "A critical order can interrupt at the boundary.");
+        Require(!CanInterrupt(input with { OrderUrgency = DispatchUrgency.High }), "High urgency does not justify interruption.");
+        Require(!CanInterrupt(input with { InterruptsEnabled = false }), "Interrupts require opt-in.");
     }
+
+    public static void ManualStopBlocksMatchingActiveTreatmentAndAllowsMatchingOrdinaryJob()
+    {
+        const int claimedJobId = 42;
+        JobStopProtection ordinary = default;
+        var treatment = ordinary with { IsProtectedJob = true };
+
+        Require(!EmergencyInterruptPolicy.CanManuallyStop(claimedJobId, claimedJobId, treatment),
+            "A matching job ID cannot authorize stopping active tending or surgery.");
+        Require(EmergencyInterruptPolicy.CanManuallyStop(claimedJobId, claimedJobId, ordinary),
+            "A matching ordinary job can be stopped.");
+        Require(!EmergencyInterruptPolicy.CanManuallyStop(claimedJobId, claimedJobId + 1, ordinary),
+            "A replacement job cannot be stopped by a stale claim.");
+        Require(!EmergencyInterruptPolicy.CanManuallyStop(claimedJobId, claimedJobId, ordinary with { HasQueuedJobs = true }),
+            "Stop must preserve queued orders even on a matching ordinary job.");
+    }
+
+    public static void UnreadyReplacementPreservesInterruptCooldown()
+    {
+        var claims = new DispatchClaimCoordinator();
+        const int pawnId = 1;
+        claims.RecordInterrupt(pawnId, 300);
+        var input = InterruptInput() with { LastInterruptTick = claims.GetLastInterruptTick(pawnId) };
+
+        bool allowed = EmergencyInterruptPolicy.CanInterrupt(input, replacementReady: false);
+        if (allowed)
+            claims.RecordInterrupt(pawnId, input.CurrentTick);
+
+        Require(!allowed, "Losing the rescue bed must prevent interrupting the current job.");
+        Require(CanInterrupt(input with { LastInterruptTick = claims.GetLastInterruptTick(pawnId) }),
+            "Restoring readiness should allow an interrupt immediately, without restarting the cooldown.");
+    }
+
+    public static void MissingLivePassMembershipReleasesClaimWithoutSnoozing()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var order = Order("urgent-tend", pawn: 1) with { AllowEmergencyPass = true };
+        Require(claims.TryCreateClaim(order, true, 100), "The urgent tend order should claim the patient.");
+        var claim = claims.GetReadyClaimForPawn(order.PawnId, true, 101)
+            ?? throw new System.InvalidOperationException("The accepted claim should reach live pass validation.");
+
+        Require(claims.ValidatePassMembership(claim, isWorkGiverInPass: true, currentTick: 101),
+            "Live emergency membership permits the claim to proceed.");
+        Require(!claims.ValidatePassMembership(claim, isWorkGiverInPass: false, currentTick: 102),
+            "Dispatch and interrupts must stop when the giver moves to the normal pass.");
+        Require(claims.GetReadyClaimForPawn(order.PawnId, true, 102) is null,
+            "The stale claim must no longer be selectable.");
+        Require(claims.TryCreateClaim(Order("fallback", pawn: 2), true, 102),
+            "A backup pawn can claim the patient immediately.");
+    }
+
+    private static bool CanInterrupt(InterruptEvaluationInput input) =>
+        EmergencyInterruptPolicy.CanInterrupt(input, replacementReady: true);
 
     private static DispatchOrder Order(string id, int pawn, int expires = 250) =>
         new(id, AutomationCategory.MedicalTriage, DispatchUrgency.Critical, pawn, $"Pawn {pawn}",
             "DoctorTend", new(DispatchTargetKind.Thing, 10, 4, 5), "Patient", "Tend bleeding", false, 100, expires);
 
     private static InterruptEvaluationInput InterruptInput() =>
-        new(true, DispatchUrgency.Critical, false, false, false, false, true, false, 400, -1, 100);
+        new(true, DispatchUrgency.Critical, default, true, false, 400, -1, 100);
 }

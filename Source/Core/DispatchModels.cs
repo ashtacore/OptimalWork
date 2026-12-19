@@ -41,13 +41,17 @@ public sealed class ActiveDispatchClaim
         Accepted && (AutoAccepted ? policy.CanAutomate(Order.Category) : policy.CanRecommend(Order.Category));
 }
 
-public readonly record struct InterruptEvaluationInput(
-    bool InterruptsEnabled,
-    DispatchUrgency OrderUrgency,
+public readonly record struct JobStopProtection(
     bool IsDrafted,
     bool IsInMentalState,
     bool IsPlayerForcedJob,
     bool HasQueuedJobs,
+    bool IsProtectedJob);
+
+public readonly record struct InterruptEvaluationInput(
+    bool InterruptsEnabled,
+    DispatchUrgency OrderUrgency,
+    JobStopProtection Protection,
     bool IsResumableJob,
     bool HasCriticalNeed,
     int CurrentTick,

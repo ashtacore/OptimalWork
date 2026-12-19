@@ -38,7 +38,10 @@ internal static class Program
             (nameof(DispatchClaimCoordinatorTests.SnoozedTargetBlocksImmediateReclaimUntilExpiry), DispatchClaimCoordinatorTests.SnoozedTargetBlocksImmediateReclaimUntilExpiry),
             (nameof(DispatchClaimCoordinatorTests.EmergencyPassDoesNotDispatchOrdinaryClaim), DispatchClaimCoordinatorTests.EmergencyPassDoesNotDispatchOrdinaryClaim),
             (nameof(DispatchClaimCoordinatorTests.InterruptPolicyBlocksPlayerForcedDraftedQueuedAndCriticalNeeds), DispatchClaimCoordinatorTests.InterruptPolicyBlocksPlayerForcedDraftedQueuedAndCriticalNeeds),
-            (nameof(DispatchClaimCoordinatorTests.InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown), DispatchClaimCoordinatorTests.InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown)
+            (nameof(DispatchClaimCoordinatorTests.InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown), DispatchClaimCoordinatorTests.InterruptPolicyAllowsResumableJobForCriticalClaimAfterCooldown),
+            (nameof(DispatchClaimCoordinatorTests.ManualStopBlocksMatchingActiveTreatmentAndAllowsMatchingOrdinaryJob), DispatchClaimCoordinatorTests.ManualStopBlocksMatchingActiveTreatmentAndAllowsMatchingOrdinaryJob),
+            (nameof(DispatchClaimCoordinatorTests.UnreadyReplacementPreservesInterruptCooldown), DispatchClaimCoordinatorTests.UnreadyReplacementPreservesInterruptCooldown),
+            (nameof(DispatchClaimCoordinatorTests.MissingLivePassMembershipReleasesClaimWithoutSnoozing), DispatchClaimCoordinatorTests.MissingLivePassMembershipReleasesClaimWithoutSnoozing)
         ];
 
         int failures = 0;

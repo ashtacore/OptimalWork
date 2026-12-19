@@ -145,7 +145,7 @@ internal sealed class DispatchStatusPanel
 
         if (DrawButton(buttonsX, y, claim, "Locate") && IsLive(component, claim))
         {
-            var target = WorkDispatchHook.ResolveTarget(map, order.Target);
+            var target = component.ResolveDispatchTarget(order.Target);
             if (target.IsValid)
                 CameraJumper.TryJump(target.Cell, map);
         }
@@ -157,12 +157,12 @@ internal sealed class DispatchStatusPanel
         {
             component.Claims.AcceptClaim(order.OrderId, tick);
         }
-        else if (claim.ActiveJobId is int jobId &&
-            DrawButton(buttonsX, y, claim, "Stop") && IsLive(component, claim))
+        else if (claim.ActiveJobId is int jobId)
         {
             var pawn = component.FindDispatchPawn(order.PawnId);
-            if (pawn?.CurJob is { playerForced: false } job && job.loadID == jobId &&
-                !pawn.Drafted && !pawn.InMentalState &&
+            bool canStop = pawn is not null && JobInterruptGuard.CanManuallyStop(pawn, jobId);
+            if (DrawButton(buttonsX, y, claim, "Stop", active: canStop) && IsLive(component, claim) &&
+                pawn is not null && JobInterruptGuard.CanManuallyStop(pawn, jobId) &&
                 component.Claims.ReleaseClaim(order.OrderId, true, tick))
             {
                 pawn.jobs.EndCurrentJob(JobCondition.InterruptForced);
@@ -173,17 +173,19 @@ internal sealed class DispatchStatusPanel
             component.Claims.ReleaseClaim(order.OrderId, true, tick);
     }
 
-    private bool DrawButton(float x, float y, ActiveDispatchClaim claim, string action)
+    private bool DrawButton(float x, float y, ActiveDispatchClaim claim, string action, bool active = true)
     {
         var rect = new Rect(x, y + 2f, ButtonWidth, RowHeight - 4f);
         var button = (claim, action);
         var evt = Event.current;
-        if (evt.type == EventType.MouseDown && evt.button == 0 && rect.Contains(evt.mousePosition))
+        if (!active && pressedButton == button)
+            pressedButton = null;
+        if (active && evt.type == EventType.MouseDown && evt.button == 0 && rect.Contains(evt.mousePosition))
             pressedButton = button;
         if (evt.rawType == EventType.MouseDrag && pressedButton == button && !rect.Contains(evt.mousePosition))
             pressedButton = null;
 
-        return Widgets.ButtonText(rect, action) && pressedButton == button;
+        return Widgets.ButtonText(rect, action, active: active) && active && pressedButton == button;
     }
 
     private static bool IsLive(OptimalWorkMapComponent component, ActiveDispatchClaim displayedClaim)
