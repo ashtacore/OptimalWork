@@ -45,8 +45,9 @@ public static class FuelSupplyChainPlanner
         // Reserve existing fuel before budgeting production inputs. Vanilla takes a full refill.
         foreach (var consumer in consumers)
         {
+            double inFlight = inFlightRefuelByConsumerId?.GetValueOrDefault(consumer.ThingId) ?? 0;
             int demand = consumer.AllocatedStock + consumer.UncoveredShortfall;
-            if (!consumer.IsCriticalThreat && consumer.Urgency < DispatchUrgency.High && demand == 0)
+            if (!consumer.IsCriticalThreat && consumer.Urgency < DispatchUrgency.High && demand == 0 && inFlight <= 0)
                 continue;
 
             if (consumer.AutoRefuelBlocked)
@@ -58,11 +59,9 @@ public static class FuelSupplyChainPlanner
             }
 
             string fuel = consumer.FuelDefName;
-            double inFlight = inFlightRefuelByConsumerId?.GetValueOrDefault(consumer.ThingId) ?? 0;
             demand = RemainingRefuelDemand(demand, inFlight);
             int remainingFullRefill = RemainingRefuelDemand(consumer.FullRefillItems, inFlight);
-            bool reserveInFlightRefill = inFlight > 0 && remainingFullRefill > 0 && consumer.ReadyForRefuelNow &&
-                (consumer.IsCriticalThreat || consumer.Urgency >= DispatchUrgency.High);
+            bool reserveInFlightRefill = inFlight > 0 && remainingFullRefill > 0 && consumer.ReadyForRefuelNow;
             if (demand == 0 && !reserveInFlightRefill)
                 continue;
 
@@ -111,7 +110,10 @@ public static class FuelSupplyChainPlanner
                 shortages.Add((consumer, demand - covered));
         }
 
-        foreach (var (consumer, units) in shortages)
+        foreach (var (consumer, units) in shortages
+            .OrderByDescending(static s => s.Consumer.IsCriticalThreat)
+            .ThenBy(static s => s.Consumer.HoursRemaining)
+            .ThenBy(static s => s.Consumer.ThingId))
         {
             string fuel = consumer.FuelDefName;
             double produced = pendingProducedByFuel.GetValueOrDefault(fuel);
