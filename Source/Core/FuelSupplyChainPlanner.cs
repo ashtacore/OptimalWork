@@ -59,7 +59,10 @@ public static class FuelSupplyChainPlanner
             string fuel = consumer.FuelDefName;
             double inFlight = inFlightRefuelByConsumerId?.GetValueOrDefault(consumer.ThingId) ?? 0;
             demand = RemainingRefuelDemand(demand, inFlight);
-            if (demand == 0)
+            int remainingFullRefill = RemainingRefuelDemand(consumer.FullRefillItems, inFlight);
+            bool reserveInFlightRefill = inFlight > 0 && remainingFullRefill > 0 && consumer.ReadyForRefuelNow &&
+                (consumer.IsCriticalThreat || consumer.Urgency >= DispatchUrgency.High);
+            if (demand == 0 && !reserveInFlightRefill)
                 continue;
 
             var reachable = getReachableStock?.Invoke(consumer);
@@ -67,9 +70,7 @@ public static class FuelSupplyChainPlanner
             int reachableUnits = reachable is null ? availableUnits :
                 Math.Min(availableUnits, AllocateReachableStock(reachable, committedByStack, int.MaxValue));
             int covered = Math.Min(demand, reachableUnits);
-            int remainingFullRefill = RemainingRefuelDemand(consumer.FullRefillItems, inFlight);
-            int debit = inFlight > 0 && consumer.ReadyForRefuelNow &&
-                (consumer.IsCriticalThreat || consumer.Urgency >= DispatchUrgency.High)
+            int debit = reserveInFlightRefill
                 ? Math.Max(covered, Math.Min(reachableUnits, remainingFullRefill))
                 : covered;
             FuelRefillSource? pickup = null;
