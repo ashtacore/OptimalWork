@@ -266,7 +266,7 @@ internal static class RecoveryCrisisDispatcher
                     !crop.IsBurning() && crop.GetComp<CompPlantPreventCutting>()?.PreventCutting != true &&
                     PlantUtility.PawnWillingToCutPlant_Job(crop, pawn) &&
                     (crop.Position.GetZone(map) is not Zone_Growing { allowCut: false } zone ||
-                        zone.GetPlantDefToGrow() != crop.def);
+                        zone.GetPlantDefToGrow() == crop.def);
                 return useDirectHarvest;
             default:
                 if (thing is Corpse)
