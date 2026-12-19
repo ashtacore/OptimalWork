@@ -36,7 +36,8 @@ public static class FuelSupplyChainPlanner
             : forecast.Consumers.GroupBy(static p => p.FuelDefName)
                 .ToDictionary(static g => g.Key, static g => g.Sum(p => p.AllocatedStock), StringComparer.Ordinal);
         var consumers = forecast.Consumers
-            .OrderByDescending(static p => p.IsCriticalThreat)
+            .OrderByDescending(p => (inFlightRefuelByConsumerId?.GetValueOrDefault(p.ThingId) ?? 0) > 0)
+            .ThenByDescending(static p => p.IsCriticalThreat)
             .ThenBy(static p => p.HoursRemaining)
             .ThenBy(static p => p.ThingId);
         var shortages = new List<(ConsumerFuelProjection Consumer, int Units)>();
