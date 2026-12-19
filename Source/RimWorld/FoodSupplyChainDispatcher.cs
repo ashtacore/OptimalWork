@@ -112,7 +112,7 @@ internal static class FoodSupplyChainDispatcher
             foreach (var plant in map.listerThings.ThingsInGroup(ThingRequestGroup.Plant).OfType<Plant>())
             {
                 var properties = plant.def.plant;
-                if (properties.harvestedThingDef is not { } harvest || !IsCookable(harvest) ||
+                if (plant.Blighted || properties.harvestedThingDef is not { } harvest || !IsCookable(harvest) ||
                     (!plant.sown && map.designationManager.DesignationOn(plant, DesignationDefOf.HarvestPlant) is null))
                     continue;
 
