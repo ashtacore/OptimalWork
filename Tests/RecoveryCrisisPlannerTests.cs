@@ -37,9 +37,19 @@ internal static class RecoveryCrisisPlannerTests
         var plan = RecoveryCrisisPlanner.Plan([Item(5)], plants, [Worker(1), Worker(2)], true);
         Program.Require(plan.Actions.Select(a => a.TargetThingId).SequenceEqual([2, 1]) &&
             plan.Actions.All(a => a is { ActionKind: CrisisActionKind.EmergencyHarvestCrop, Urgency: DispatchUrgency.High }),
-            "Harvest only threatened mature crops in yield order before exposure hauling.");
+            "Harvest threatened, harvestable crops in yield order before exposure hauling.");
         Program.Require(RecoveryCrisisPlanner.Plan([], plants, [Worker(1)], false).Actions.Count == 0,
             "The same crops should not generate crisis orders after the weather clears.");
+    }
+
+    internal static void WeatherRescueHarvestsAnEightyPercentCropButLeavesABelowThresholdCrop()
+    {
+        var harvestable = Crop(1) with { Label = "80% grown rice", IsHarvestableNow = true };
+        var tooYoung = Crop(2) with { Label = "40% grown rice", IsHarvestableNow = false };
+        var plan = RecoveryCrisisPlanner.Plan([], [tooYoung, harvestable], [Worker(1), Worker(2)], true);
+
+        Program.Require(plan.Actions.Single() is { TargetThingId: 1, ActionKind: CrisisActionKind.EmergencyHarvestCrop },
+            "Rescue the pre-maturity crop reported harvestable by the game, leaving the crop below the harvest threshold.");
     }
 
     internal static void FreezerOutageHaulsSpoilingFoodOrEmitsColdStorageBlockerAlert()
@@ -54,8 +64,40 @@ internal static class RecoveryCrisisPlannerTests
              (2, CrisisActionKind.HaulSpoilingFood, DispatchUrgency.High)]),
             "Use cold storage in deadline order, with a critical threshold strictly below six hours.");
         Program.Require(plan.Alerts.Single() is { FocusThingId: 3, IsCritical: true,
-            Label: "Freezer outage: no reachable cold storage for spoiling food" },
+            Label: "Freezer outage: no valid cold storage for spoiling food" },
             "The blocked stack should raise a critical cold-storage alert instead of producing a haul order.");
+    }
+
+    internal static void FreezerWithValidColdStorageAndNoHaulersHasNoStorageBlocker()
+    {
+        var food = Item(1) with { IsInWarmFreezer = true, HoursUntilRot = 5, HasValidStorageDestination = true };
+        var plan = RecoveryCrisisPlanner.Plan([food], [], [], false);
+
+        Program.Require(plan.Actions.Count == 0 && plan.Alerts.Count == 0,
+            "A valid cold destination should not be reported missing when there are no available haulers.");
+    }
+
+    internal static void HigherPriorityWarmStockpileBlocksAnOtherwiseUsableColdBackup()
+    {
+        const int normal = 2;
+        const int important = 4;
+        var food = Item(1) with
+        {
+            IsInWarmFreezer = true,
+            HoursUntilRot = 5,
+            // Normal warm source, Important warm competitor, Normal cold backup.
+            ColdStoragePriorities = new(normal, important)
+        };
+        var blocked = RecoveryCrisisPlanner.Plan([food], [], [Worker(1)], false);
+        var resolved = RecoveryCrisisPlanner.Plan(
+            [food with { ColdStoragePriorities = new(important, important) }], [], [Worker(1)], false);
+
+        Program.Require(blocked.Actions.Count == 0 && blocked.Alerts.Single() is { FocusThingId: 1, IsCritical: true,
+            Label: "Freezer outage: higher-priority warm stockpile blocks cold backup" },
+            "Report the competing warm stockpile instead of scheduling a haul vanilla would undo.");
+        Program.Require(resolved.Alerts.Count == 0 &&
+            resolved.Actions.Single() is { TargetThingId: 1, ActionKind: CrisisActionKind.HaulSpoilingFood },
+            "Matching the warm competitor's priority should allow the rescue because vanilla will not haul to equal priority.");
     }
 
     internal static void ExposedItemWithoutValidStorageDestinationIsNotDispatched()

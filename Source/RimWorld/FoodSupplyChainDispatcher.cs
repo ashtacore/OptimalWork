@@ -30,7 +30,6 @@ internal static class FoodSupplyChainDispatcher
         bool allowDesignation = mode == AutomationMode.Auto &&
             LoadedModManager.GetMod<OptimalWorkMod>()?.AllowAutoDesignateHunts == true;
         bool optimalHunting = ModsConfig.IsActive(OptimalHuntingPackageId);
-        bool solarFlare = RecoveryCrisisDispatcher.IsSolarFlareActive(map);
 
         var claims = component.Claims;
         var active = claims.GetActiveClaims();
@@ -131,7 +130,7 @@ internal static class FoodSupplyChainDispatcher
                 if (table.Faction != Faction.OfPlayer || table.IsForbidden(Faction.OfPlayer))
                     continue;
 
-                bool hasPower = RecoveryCrisisDispatcher.HasPowerForBills(table, solarFlare);
+                bool hasPower = PowerGuard.IsPoweredForBills(map, table);
                 bool operational = hasPower && table.CurrentlyUsableForBills();
                 bool canRestoreByRefueling = hasPower && IsUnfueledStove(table);
                 bool cooks = table.def.AllRecipes.Any(r => IsRecipe(r, FoodActionKind.CookMeal));
@@ -167,14 +166,14 @@ internal static class FoodSupplyChainDispatcher
                     }
                 }
 
-                if (tableCookBill && raw > 0 && HasFeasibleBill(FoodActionKind.CookMeal, table, operational))
+                if (hasPower && tableCookBill && raw > 0 && HasFeasibleBill(FoodActionKind.CookMeal, table, operational))
                 {
                     feasibleCookBill = true;
                     operationalCookBill |= operational;
                     if (!operational && canRestoreByRefueling)
                         unfueledCookBills.Add(table.thingIDNumber);
                 }
-                if (tableButcherBill && corpses > 0)
+                if (hasPower && tableButcherBill && corpses > 0)
                     feasibleButcherBill |= HasFeasibleBill(FoodActionKind.ButcherCorpse, table, operational);
             }
 
@@ -337,13 +336,13 @@ internal static class FoodSupplyChainDispatcher
                     scanner.HasJobOnThing(pawn, prey, forced: false);
             case FoodActionKind.RefuelStove when scanner is WorkGiver_Refuel && thing is Building_WorkTable stove:
                 return stove.Faction == Faction.OfPlayer && IsUnfueledStove(stove) &&
-                    RecoveryCrisisDispatcher.HasPowerForBills(stove, RecoveryCrisisDispatcher.IsSolarFlareActive(pawn.Map)) &&
+                    PowerGuard.IsPoweredForBills(pawn.Map, stove) &&
                     WorkDispatchHook.IsEligibleTarget(pawn, stove, scanner) &&
                     FuelSupplyChainDispatcher.IsRefuelReady(pawn, stove, scanner);
             case FoodActionKind.CookMeal or FoodActionKind.ButcherCorpse when
                 scanner is WorkGiver_DoBill bills && thing is Building_WorkTable table:
                 return table.Faction == Faction.OfPlayer && table.CurrentlyUsableForBills() &&
-                    RecoveryCrisisDispatcher.HasPowerForBills(table, RecoveryCrisisDispatcher.IsSolarFlareActive(pawn.Map)) &&
+                    PowerGuard.IsPoweredForBills(pawn.Map, table) &&
                     TryGetBillAssignment(kind, pawn, table, bills, out billId);
             default:
                 return false;

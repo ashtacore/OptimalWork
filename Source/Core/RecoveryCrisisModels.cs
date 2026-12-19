@@ -6,7 +6,15 @@ public enum CrisisActionKind { CutBlightedPlant = 0, HaulSpoilingFood = 1, Emerg
 
 public sealed record ExposedItemSnapshot(
     int ThingId, string Label, int CellX, int CellZ, double MarketValue, double DeteriorationPerDay,
-    double HoursUntilRot, bool IsUnroofed, bool IsInWarmFreezer, bool HasValidStorageDestination, bool IsCriticalSupply);
+    double HoursUntilRot, bool IsUnroofed, bool IsInWarmFreezer, bool HasValidStorageDestination, bool IsCriticalSupply)
+{
+    public ColdStoragePriorities? ColdStoragePriorities { get; init; }
+}
+
+public readonly record struct ColdStoragePriorities(int BestColdPriority, int BestCompetingPriority)
+{
+    public bool HasPriorityConflict => BestColdPriority < BestCompetingPriority;
+}
 
 public sealed record CrisisPlantSnapshot(
     int ThingId, string Label, int CellX, int CellZ, bool IsBlighted, bool IsHarvestableNow,

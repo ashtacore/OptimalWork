@@ -117,7 +117,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 LastFuelPowerForecast?.Consumers.Any(static projection => projection.IsCriticalThreat) == true;
             urgentCrisisDue = !forecastDue && foodMode.HasValue && (hadActiveCrisis ||
                 RecoveryCrisisDispatcher.HasBlight(map) || RecoveryCrisisDispatcher.HasThreateningWeather(map) ||
-                RecoveryCrisisDispatcher.IsSolarFlareActive(map) || RecoveryCrisisDispatcher.HasWarmFreezer(map) ||
+                map.gameConditionManager.ElectricityDisabled(map) || RecoveryCrisisDispatcher.HasWarmFreezer(map) ||
                 Claims.GetActiveClaims().Any(c => !c.Dispatched && c.Order.CrisisActionKind is
                     CrisisActionKind.CutBlightedPlant or CrisisActionKind.HaulSpoilingFood or CrisisActionKind.EmergencyHarvestCrop));
         }

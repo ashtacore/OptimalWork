@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using OptimalWork.Core;
 using RimWorld;
+using UnityEngine;
 using Verse;
 using Verse.AI;
 
@@ -10,22 +11,16 @@ namespace OptimalWork.RimWorld;
 
 internal static class RecoveryCrisisDispatcher
 {
-    private static readonly Lazy<GameConditionDef?> SolarFlare =
-        new(() => DefDatabase<GameConditionDef>.GetNamedSilentFail("SolarFlare"));
+    private readonly record struct StorageCell(IntVec3 Position, float Temperature, bool Sheltered, bool IsCold);
+    private sealed record StorageGroup(IHaulDestination Destination, StoragePriority Priority,
+        List<StorageCell> Cells, List<StorageCell> ColdCells);
+    private sealed record StorageOptions(List<(IntVec3 Cell, StoragePriority Priority)> Cells, ColdStoragePriorities? ColdPriorities);
 
     internal static bool HasThreateningWeather(Map map) =>
         map.gameConditionManager.ConditionIsActive(GameConditionDefOf.ColdSnap) ||
         map.gameConditionManager.ConditionIsActive(GameConditionDefOf.ToxicFallout);
 
     internal static bool HasBlight(Map map) => map.listerThings.ThingsOfDef(ThingDefOf.Blight).Count > 0;
-
-    internal static bool IsSolarFlareActive(Map map) =>
-        SolarFlare.Value is { } flare && map.gameConditionManager.ConditionIsActive(flare);
-
-    // The game reports live power through CurrentlyUsableForBills / UsableForBillsAfterFueling.
-    // Check the condition too, since power components update on the game's power tick.
-    internal static bool HasPowerForBills(Building_WorkTable table, bool solarFlare) =>
-        table.CanWorkWithoutPower || (!solarFlare && table.GetComp<CompPowerTrader>() is { PowerOn: true });
 
     internal static bool HasWarmFreezer(Map map) => WarmFreezerRooms(map).Any();
 
@@ -38,6 +33,8 @@ internal static class RecoveryCrisisDispatcher
         var itemSnapshots = new List<ExposedItemSnapshot>();
         var pawns = new Dictionary<int, (Pawn Pawn, WorkGiver_Scanner[] Scanners)>();
         var workers = new List<CrisisWorkerSnapshot>();
+        List<StorageGroup>? storageGroups = null;
+        var storageByItem = new Dictionary<int, StorageOptions>();
         var assignments = new Dictionary<(int PawnId, int ThingId, CrisisActionKind Kind), WorkGiver_Scanner?>();
         bool canQueue = mode is AutomationMode.Recommend or AutomationMode.Auto;
         var claims = component.Claims;
@@ -120,7 +117,7 @@ internal static class RecoveryCrisisDispatcher
                 return;
 
             double yield = threatened && plant.def.plant.harvestedThingDef is { } product
-                ? plant.YieldNow() * product.GetStatValueAbstract(StatDefOf.MarketValue)
+                ? EstimateCropYield(plant) * product.GetStatValueAbstract(StatDefOf.MarketValue)
                 : 0;
             plantSnapshots.Add(new(plant.thingIDNumber, plant.LabelShort, plant.Position.x, plant.Position.z,
                 plant.Blighted, plant.HarvestableNow, threatened, yield));
@@ -144,10 +141,24 @@ internal static class RecoveryCrisisDispatcher
                 return;
 
             things.Add(item.ThingId, thing);
-            // Ordinary haul feasibility is evaluated lazily by the planner's pawn-specific callback.
-            bool hasStorage = !spoiling || occupiedTargets.Contains(item.ThingId) ||
-                pawns.Keys.Any(id => FindAssignment(CrisisActionKind.HaulSpoilingFood, id, item.ThingId) is not null);
-            itemSnapshots.Add(item with { HasValidStorageDestination = hasStorage });
+            // Cold storage availability is reported even when no pawn can take the job.
+            var storage = spoiling ? GetStorageOptions(thing, needsCold: true) : null;
+            itemSnapshots.Add(item with
+            {
+                HasValidStorageDestination = storage is null || storage.Cells.Count > 0,
+                ColdStoragePriorities = storage?.ColdPriorities
+            });
+        }
+
+        StorageOptions GetStorageOptions(Thing thing, bool needsCold)
+        {
+            if (!storageByItem.TryGetValue(thing.thingIDNumber, out var options))
+            {
+                storageGroups ??= CollectStorageGroups(map);
+                options = FindStorageOptions(map, thing, needsCold, storageGroups);
+                storageByItem.Add(thing.thingIDNumber, options);
+            }
+            return options;
         }
 
         WorkGiver_Scanner? FindAssignment(CrisisActionKind kind, int pawnId, int id)
@@ -159,6 +170,9 @@ internal static class RecoveryCrisisDispatcher
             var (pawn, scanners) = pawns[pawnId];
             var thing = things[id];
             var scanner = scanners.FirstOrDefault(giver => CanPerform(pawn, thing, kind, giver, out _));
+            if (scanner is not null && kind is (CrisisActionKind.HaulSpoilingFood or CrisisActionKind.HaulExposedItem) &&
+                !SelectStorage(pawn, thing, GetStorageOptions(thing, kind == CrisisActionKind.HaulSpoilingFood)).IsValid)
+                scanner = null;
             assignments.Add(key, scanner);
             return scanner;
         }
@@ -180,7 +194,7 @@ internal static class RecoveryCrisisDispatcher
                 return null;
         }
 
-        if (!CanPerform(pawn, thing, kind, scanner, out var storage))
+        if (!CanPerform(pawn, thing, kind, scanner, out bool useDirectHarvest))
             return null;
 
         switch (kind)
@@ -197,6 +211,9 @@ internal static class RecoveryCrisisDispatcher
                 // Vanilla's scanner requires a designation. Blight removal needs only this job.
                 return JobMaker.MakeJob(JobDefOf.CutPlant, thing);
             case CrisisActionKind.EmergencyHarvestCrop:
+                if (useDirectHarvest)
+                    return JobMaker.MakeJob(JobDefOf.Harvest, thing);
+
                 var job = scanner.JobOnCell(pawn, thing.Position, forced: false);
                 if (job?.targetQueueA is not { } queue || !queue.Any(target => target.Thing == thing))
                 {
@@ -208,6 +225,11 @@ internal static class RecoveryCrisisDispatcher
                 queue.RemoveAll(target => target.Thing != thing);
                 return job;
             default:
+                var options = FindStorageOptions(map, thing, kind == CrisisActionKind.HaulSpoilingFood, CollectStorageGroups(map));
+                var storage = SelectStorage(pawn, thing, options);
+                if (!storage.IsValid)
+                    return null;
+
                 var haul = HaulAIUtility.HaulToCellStorageJob(pawn, thing, storage, fitInStoreCell: true);
                 haul.count = Math.Min(haul.count, storage.GetItemStackSpaceLeftFor(map, thing.def));
                 haul.haulOpportunisticDuplicates = false;
@@ -215,9 +237,9 @@ internal static class RecoveryCrisisDispatcher
         }
     }
 
-    private static bool CanPerform(Pawn pawn, Thing thing, CrisisActionKind kind, WorkGiver_Scanner scanner, out IntVec3 storage)
+    private static bool CanPerform(Pawn pawn, Thing thing, CrisisActionKind kind, WorkGiver_Scanner scanner, out bool useDirectHarvest)
     {
-        storage = IntVec3.Invalid;
+        useDirectHarvest = false;
         var map = pawn.Map;
         if (!thing.Spawned || thing.Map != map || thing.Fogged() || thing.IsForbidden(pawn))
             return false;
@@ -231,9 +253,21 @@ internal static class RecoveryCrisisDispatcher
                     !plant.IsBurning() && PlantUtility.PawnWillingToCutPlant_Job(plant, pawn) &&
                     plant.GetComp<CompPlantPreventCutting>()?.PreventCutting != true;
             case CrisisActionKind.EmergencyHarvestCrop:
-                return scanner is WorkGiver_GrowerHarvest && thing is Plant crop && IsThreatenedCrop(crop, map) &&
-                    WorkDispatchHook.IsEligibleTarget(pawn, crop.Position, scanner) &&
-                    scanner.HasJobOnCell(pawn, crop.Position, forced: false);
+                if (scanner is not WorkGiver_GrowerHarvest || thing is not Plant crop || !IsThreatenedCrop(crop, map) ||
+                    !WorkDispatchHook.IsEligibleTarget(pawn, crop.Position, scanner) || !pawn.CanReserve(crop) ||
+                    !pawn.CanReach(crop, PathEndMode.Touch, scanner.MaxPathDanger(pawn)))
+                    return false;
+
+                if (scanner.HasJobOnCell(pawn, crop.Position, forced: false))
+                    return true;
+
+                // Bypass only the maturity gate, retaining the other vanilla harvest restrictions.
+                useDirectHarvest = crop.LifeStage != PlantLifeStage.Mature && crop.def.plant.autoHarvestable &&
+                    !crop.IsBurning() && crop.GetComp<CompPlantPreventCutting>()?.PreventCutting != true &&
+                    PlantUtility.PawnWillingToCutPlant_Job(crop, pawn) &&
+                    (crop.Position.GetZone(map) is not Zone_Growing { allowCut: false } zone ||
+                        zone.GetPlantDefToGrow() != crop.def);
+                return useDirectHarvest;
             default:
                 if (thing is Corpse)
                 {
@@ -246,53 +280,116 @@ internal static class RecoveryCrisisDispatcher
                     return false;
 
                 return WorkDispatchHook.IsEligibleTarget(pawn, thing, scanner, checkCandidateList: false, checkShouldSkip: false) &&
-                    HaulAIUtility.PawnCanAutomaticallyHaulFast(pawn, thing, forced: false) &&
-                    TryFindStorage(pawn, thing, kind == CrisisActionKind.HaulSpoilingFood, out storage);
+                    HaulAIUtility.PawnCanAutomaticallyHaulFast(pawn, thing, forced: false);
         }
     }
 
-    private static bool TryFindStorage(Pawn pawn, Thing thing, bool needsCold, out IntVec3 storage)
+    private static List<StorageGroup> CollectStorageGroups(Map map)
     {
-        var map = pawn.Map;
-        var priority = StoreUtility.CurrentStoragePriorityOf(thing);
+        var groups = new List<StorageGroup>();
+        foreach (var group in map.haulDestinationManager.AllGroupsListInPriorityOrder)
+        {
+            if ((group.parent is Thing parentThing && parentThing.Faction != Faction.OfPlayer) ||
+                group.parent is not IHaulDestination { HaulDestinationEnabled: true } destination)
+                continue;
+
+            var cells = new List<StorageCell>(group.CellsList.Count);
+            var coldCells = new List<StorageCell>();
+            foreach (var cell in group.CellsList)
+            {
+                if (cell.ContainsStaticFire(map))
+                    continue;
+
+                float temperature = cell.GetTemperature(map);
+                bool sheltered = cell.Roofed(map) && cell.GetRoom(map)?.UsesOutdoorTemperature == false;
+                var candidate = new StorageCell(cell, temperature, sheltered,
+                    sheltered && GenTemperature.RotRateAtTemperature(temperature) == 0);
+                cells.Add(candidate);
+                if (candidate.IsCold)
+                    coldCells.Add(candidate);
+            }
+            groups.Add(new(destination, group.Settings.Priority, cells, coldCells));
+        }
+        return groups;
+    }
+
+    private static StorageOptions FindStorageOptions(Map map, Thing thing, bool needsCold, List<StorageGroup> groups)
+    {
+        var sourcePriority = StoreUtility.CurrentStoragePriorityOf(thing);
+        var bestCompetingPriority = StoragePriority.Unstored;
+        StoragePriority? bestColdPriority = null;
         bool sourceOutdoors = !thing.Position.Roofed(map) || thing.Position.GetRoom(map)?.UsesOutdoorTemperature == true;
         bool needsShelter = !needsCold && sourceOutdoors && SteadyEnvironmentEffects.FinalDeteriorationRate(thing) > 0;
         var rot = needsCold ? null : thing.TryGetComp<CompRottable>();
         int sourceRotTicks = rot is { Active: true, Stage: RotStage.Fresh } ? rot.TicksUntilRotAtCurrentTemp : int.MaxValue;
-        if (StoreUtility.TryFindBestBetterStoreCellFor(thing, pawn, map, priority, pawn.Faction, out storage) &&
-            StoreUtility.IsValidStorageFor(storage, map, thing) && ProtectsItem(storage))
-            return true;
 
-        // A priority-only lookup can prefer a warm stockpile over usable cold storage.
-        foreach (var group in map.haulDestinationManager.AllGroupsListInPriorityOrder)
+        var cells = new List<(IntVec3 Cell, StoragePriority Priority)>();
+        foreach (var group in groups)
         {
-            // Vanilla would move food back to the warm stockpile if it has higher priority.
-            if (group.Settings.Priority < priority || (!needsCold && group.Settings.Priority == priority) ||
-                !group.Settings.AllowedToAccept(thing))
+            // Groups are ordered by priority. A lower tier cannot resolve a cold storage conflict.
+            if ((!needsCold && group.Priority <= sourcePriority) ||
+                (bestColdPriority is { } coldPriority && group.Priority < coldPriority))
+                break;
+            if (!group.Destination.Accepts(thing))
                 continue;
 
-            foreach (var cell in group.CellsList)
-                if (cell != thing.Position && ProtectsItem(cell) && StoreUtility.IsValidStorageFor(cell, map, thing) &&
-                    StoreUtility.IsGoodStoreCell(cell, map, thing, pawn, pawn.Faction))
+            var groupCells = needsCold && group.Priority <= bestCompetingPriority ? group.ColdCells : group.Cells;
+            foreach (var cell in groupCells)
+            {
+                if (cell.Position == thing.Position)
                 {
-                    storage = cell;
-                    return true;
+                    // A valid source can take the stack back once the rescue frees its space.
+                    if (needsCold && group.Priority > bestCompetingPriority)
+                        bestCompetingPriority = group.Priority;
+                    continue;
                 }
+
+                bool protectsItem = needsCold ? cell.IsCold :
+                    (needsShelter && cell.Sheltered) ||
+                    (sourceRotTicks != int.MaxValue && rot!.TicksUntilRotAtTemp(cell.Temperature) > sourceRotTicks);
+                if ((!protectsItem && (!needsCold || group.Priority <= bestCompetingPriority)) ||
+                    cell.Position.GetItemStackSpaceLeftFor(map, thing.def) <= 0 ||
+                    !StoreUtility.IsGoodStoreCell(cell.Position, map, thing, null, null))
+                    continue;
+
+                if (needsCold && group.Priority > bestCompetingPriority)
+                    bestCompetingPriority = group.Priority;
+                if (!protectsItem)
+                    continue;
+
+                if (needsCold)
+                    bestColdPriority ??= group.Priority;
+                cells.Add((cell.Position, group.Priority));
+            }
         }
 
-        storage = IntVec3.Invalid;
-        return false;
+        return new(cells, bestColdPriority is { } best
+            ? new ColdStoragePriorities((int)best, (int)bestCompetingPriority)
+            : null);
+    }
 
-        bool ProtectsItem(IntVec3 cell)
+    private static IntVec3 SelectStorage(Pawn pawn, Thing thing, StorageOptions options)
+    {
+        if (options.ColdPriorities is { HasPriorityConflict: true })
+            return IntVec3.Invalid;
+
+        var selected = IntVec3.Invalid;
+        StoragePriority selectedPriority = default;
+        int nearestDistance = int.MaxValue;
+        foreach (var (cell, priority) in options.Cells)
         {
-            if (needsCold)
-                return GenTemperature.RotRateAtTemperature(cell.GetTemperature(map)) == 0;
+            if (selected.IsValid && priority < selectedPriority)
+                break;
 
-            if (needsShelter && cell.Roofed(map) && cell.GetRoom(map)?.UsesOutdoorTemperature == false)
-                return true;
+            int distance = (cell - thing.Position).LengthHorizontalSquared;
+            if (distance >= nearestDistance || !StoreUtility.IsGoodStoreCell(cell, pawn.Map, thing, pawn, pawn.Faction))
+                continue;
 
-            return sourceRotTicks != int.MaxValue && rot!.TicksUntilRotAtTemp(cell.GetTemperature(map)) > sourceRotTicks;
+            selected = cell;
+            selectedPriority = priority;
+            nearestDistance = distance;
         }
+        return selected;
     }
 
     private static IEnumerable<Room> WarmFreezerRooms(Map map)
@@ -309,6 +406,16 @@ internal static class RecoveryCrisisDispatcher
     private static bool IsThreatenedCrop(Plant plant, Map map) =>
         plant.sown && !plant.def.plant.IsTree && !plant.Blighted && plant.HarvestableNow &&
         plant.CanYieldNow() && !plant.Position.Roofed(map);
+
+    private static float EstimateCropYield(Plant plant)
+    {
+        // Match the expected vanilla yield before stochastic rounding.
+        var properties = plant.def.plant;
+        float growthFactor = 0.5f + 0.5f * Mathf.InverseLerp(properties.harvestMinGrowth, 1f, plant.Growth);
+        float healthFactor = Mathf.Lerp(0.5f, 1f, (float)plant.HitPoints / plant.MaxHitPoints);
+        float difficultyFactor = properties.harvestYieldAffectedByDifficulty ? Find.Storyteller.difficulty.cropYieldFactor : 1f;
+        return properties.harvestYield * growthFactor * healthFactor * difficultyFactor;
+    }
 
     private static bool IsFood(Thing thing) => thing.def.IsNutritionGivingIngestible &&
         (thing is not Corpse corpse || corpse.InnerPawn.RaceProps.Animal);

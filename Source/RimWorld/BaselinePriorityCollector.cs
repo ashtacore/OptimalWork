@@ -109,11 +109,10 @@ internal static class BaselinePriorityCollector
         }
 
         var billsByTable = new Dictionary<ThingDef, BillDemandByWorkType>();
-        bool solarFlare = RecoveryCrisisDispatcher.IsSolarFlareActive(map);
         foreach (var thing in map.listerThings.ThingsInGroup(ThingRequestGroup.PotentialBillGiver))
         {
             if (thing is not Building_WorkTable table || table.Faction != Faction.OfPlayer ||
-                table.IsForbidden(Faction.OfPlayer) || !RecoveryCrisisDispatcher.HasPowerForBills(table, solarFlare))
+                table.IsForbidden(Faction.OfPlayer) || !PowerGuard.IsPoweredForBills(map, table))
             {
                 continue;
             }

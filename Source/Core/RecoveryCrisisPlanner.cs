@@ -35,13 +35,17 @@ public static class RecoveryCrisisPlanner
         foreach (var item in items.Where(IsSpoilingInFreezer).OrderBy(i => i.HoursUntilRot).ThenBy(i => i.ThingId))
         {
             bool critical = item.HoursUntilRot < 6;
-            if (item.HasValidStorageDestination)
+            if (item.ColdStoragePriorities is { HasPriorityConflict: true })
+                alerts.Add(new($"freezer:{item.ThingId}", "Freezer outage: higher-priority warm stockpile blocks cold backup",
+                    $"{item.Label} will spoil in {item.HoursUntilRot:0.#} hours. Raise the cold storage priority or restore cooling.",
+                    critical, item.ThingId));
+            else if (item.HasValidStorageDestination)
                 Assign(CrisisActionKind.HaulSpoilingFood, item.ThingId, item.Label, item.CellX, item.CellZ,
                     ComputeAvoidableLossScore(item), critical ? DispatchUrgency.Critical : DispatchUrgency.High,
                     "Move spoiling food to cold storage");
             else
-                alerts.Add(new($"freezer:{item.ThingId}", "Freezer outage: no reachable cold storage for spoiling food",
-                    $"{item.Label} will spoil in {item.HoursUntilRot:0.#} hours. Restore cooling or provide reachable cold storage at equal or higher priority.",
+                alerts.Add(new($"freezer:{item.ThingId}", "Freezer outage: no valid cold storage for spoiling food",
+                    $"{item.Label} will spoil in {item.HoursUntilRot:0.#} hours. Restore cooling or provide cold storage with space for this item.",
                     critical, item.ThingId));
         }
 

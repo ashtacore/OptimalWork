@@ -79,7 +79,8 @@ internal static class FuelSupplyChainDispatcher
                     inFlightFuel[fuel] = inFlightFuel.GetValueOrDefault(fuel) + EstimateTreeYield(tree);
                     break;
                 case FuelChainActionKind.RefineChemfuel when job.bill is { } bill &&
-                    bill.GetUniqueLoadID() == claim.Order.FuelBillLoadId && target is Building_WorkTable table && HasPower(table):
+                    bill.GetUniqueLoadID() == claim.Order.FuelBillLoadId && target is Building_WorkTable table &&
+                    PowerGuard.IsPoweredForBills(map, table):
                     inFlightFuel[fuel] = inFlightFuel.GetValueOrDefault(fuel) + Output(bill.recipe, fuel);
                     break;
             }
@@ -343,7 +344,8 @@ internal static class FuelSupplyChainDispatcher
             Plant plant => plant.CanYieldNow() && (plant.Map.designationManager.DesignationOn(plant, DesignationDefOf.CutPlant)
                 is not null || plant.Map.designationManager.DesignationOn(plant, DesignationDefOf.HarvestPlant) is not null),
             Building_WorkTable table when order.FuelBillLoadId is { } billId =>
-                HasPower(table) && table.BillStack.Bills.Any(bill => bill.GetUniqueLoadID() == billId && HasEligibleBill(bill)),
+                PowerGuard.IsPoweredForBills(table.Map, table) && table.CurrentlyUsableForBills() &&
+                table.BillStack.Bills.Any(bill => bill.GetUniqueLoadID() == billId && HasEligibleBill(bill)),
             Thing => order.FuelActionKind == FuelChainActionKind.RefuelDevice,
             _ => false
         };
@@ -436,7 +438,7 @@ internal static class FuelSupplyChainDispatcher
 
             int tableId = table.thingIDNumber;
             string label = table.LabelCap.ToString();
-            bool powered = HasPower(table);
+            bool powered = PowerGuard.IsPoweredForBills(map, table);
             targets.TryAdd(tableId, table);
             var bills = table.BillStack.Bills.Where(HasEligibleBill).ToArray();
             var sources = new Dictionary<Bill, Dictionary<int, IReadOnlyList<RefineryIngredient>>>();
@@ -508,7 +510,7 @@ internal static class FuelSupplyChainDispatcher
     internal static bool IsRefineryReady(Pawn pawn, Thing thing, WorkGiver_DoBill scanner, DispatchOrder order,
         OptimalWorkMapComponent component)
     {
-        if (thing is not Building_WorkTable table || !HasPower(table) || !table.CurrentlyUsableForBills() ||
+        if (thing is not Building_WorkTable table || !PowerGuard.IsPoweredForBills(pawn.Map, table) || !table.CurrentlyUsableForBills() ||
             table.GetComp<CompRefuelable>() is { HasFuel: false } || !scanner.ThingIsUsableBillGiver(table) ||
             order.FuelBillLoadId is not string billId || order.FuelDefName is not string fuel ||
             order.FuelIngredients is not { } ingredients)
@@ -721,9 +723,6 @@ internal static class FuelSupplyChainDispatcher
     internal static bool CanRunBill(Pawn pawn, Bill bill, WorkGiver_DoBill scanner, int tick) =>
         (bill.recipe.requiredGiverWorkType is not { } workType || workType == scanner.def.workType) &&
         bill.nextTickToSearchForIngredients <= tick && CanStartProductionBill(pawn, bill);
-
-    private static bool HasPower(Building_WorkTable table) =>
-        table.GetComp<CompPowerTrader>() is not { PowerOn: false };
 
     internal static bool HasEligibleBill(Bill bill) =>
         bill is Bill_Production && bill.recipe.AvailableNow && BaselinePriorityCollector.HasBillDemand(bill);
