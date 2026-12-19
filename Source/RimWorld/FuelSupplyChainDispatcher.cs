@@ -535,14 +535,57 @@ internal static class FuelSupplyChainDispatcher
         return false;
     }
 
+    internal static bool PreservesFuelCommitments(Pawn pawn, Thing target, OptimalWorkMapComponent component,
+        Job? job = null)
+    {
+        if (target.TryGetComp<CompRefuelable>() is not { } comp)
+            return false;
+
+        int needed = comp.GetFuelCountToFullyRefuel();
+        var pickups = new List<ThingCount>();
+        if (comp.Props.atomicFueling)
+        {
+            IEnumerable<Thing?>? stacks = job is null
+                ? AtomicFuelSearch.Value?.Invoke(pawn, target)
+                : job.targetQueueB?.Select(pickup => pickup.Thing);
+            if (stacks is null)
+                return false;
+
+            foreach (var stack in stacks)
+            {
+                if (stack is null || !UsablePickup(stack))
+                    return false;
+                pickups.Add(new ThingCount(stack, stack.stackCount, ignoreStackLimit: true));
+            }
+            if (pickups.Sum(pickup => pickup.Count) < needed)
+                return false;
+        }
+        else
+        {
+            var stack = job is null ? FuelSearch.Value?.Invoke(pawn, target) : job.targetB.Thing;
+            // A short first pickup can trigger vanilla's search for additional, unbudgeted stacks.
+            if (stack is null || !UsablePickup(stack) || stack.stackCount < needed)
+                return false;
+            pickups.Add(new ThingCount(stack, stack.stackCount, ignoreStackLimit: true));
+        }
+
+        // Refuel drivers reserve each whole pickup stack, including any units left after the refill.
+        return pickups.Count > 0 && PreservesLiveRefuelCommitments(pawn.Map, component, pickups, target.thingIDNumber);
+
+        bool UsablePickup(Thing stack) => stack.Spawned && stack.Map == pawn.Map &&
+            comp.Props.fuelFilter.Allows(stack) && !stack.IsForbidden(Faction.OfPlayer) &&
+            FuelPowerCollector.CanReachFuel(pawn, stack) && !pawn.Map.reservationManager.IsReserved(stack);
+    }
+
     private static bool PreservesLiveRefuelCommitments(
-        Map map, OptimalWorkMapComponent component, List<ThingCount> ingredients)
+        Map map, OptimalWorkMapComponent component, List<ThingCount> ingredients, int? refillTargetId = null)
     {
         if (component.LastFuelPowerForecast is not { } forecast)
             return false;
 
         var ingredientDefs = ingredients.Select(item => item.Thing.def.defName).ToHashSet(StringComparer.Ordinal);
-        var consumers = forecast.Consumers.Where(p => !p.AutoRefuelBlocked && ingredientDefs.Contains(p.FuelDefName))
+        var consumers = forecast.Consumers.Where(p => p.ThingId != refillTargetId &&
+                !p.AutoRefuelBlocked && ingredientDefs.Contains(p.FuelDefName))
             .OrderByDescending(static p => p.IsCriticalThreat)
             .ThenBy(static p => p.HoursRemaining).ThenBy(static p => p.ThingId).ToArray();
         if (consumers.Length == 0)
@@ -553,6 +596,11 @@ internal static class FuelSupplyChainDispatcher
             .Where(c => c.Order.FuelActionKind == FuelChainActionKind.RefuelDevice &&
                 (c.Dispatched || c.Order.ExpiresTick > tick))
             .ToDictionary(c => c.Order.FuelConsumerThingId);
+        if (refillTargetId.HasValue && consumers.Any(consumer =>
+                refuels.TryGetValue(consumer.ThingId, out var claim) && !claim.Dispatched &&
+                claim.Order.FuelRefillSource is { } source &&
+                ingredients.Any(item => source.StackIds.Contains(item.Thing.thingIDNumber))))
+            return false;
         var refuelers = FuelPowerCollector.CollectRefuelers(map);
         var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
         foreach (var claim in refuels.Values)

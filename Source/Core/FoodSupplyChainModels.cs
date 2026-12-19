@@ -8,11 +8,11 @@ public sealed record FoodSupplySnapshot(
     double DailyNutritionDemand, double ReadyMealNutrition, double RawCookableNutrition,
     double UnbutcheredCorpseNutrition, double StandingCropNutritionReadyWithinHorizon,
     bool HasActiveCookBill, bool HasOperationalStove, bool HasUnfueledStove, int? UnfueledStoveThingId,
-    bool HasActiveButcherBill);
+    bool HasActiveButcherBill, bool HasFeasibleCookBill, bool HasFeasibleButcherBill);
 
 public sealed record FoodTargetSnapshot(
     int ThingId, string Label, int CellX, int CellZ, FoodActionKind Kind, double EstimatedNutrition,
-    bool IsMarked, bool IsSafeNonRetaliatoryPrey);
+    bool IsMarked, bool IsSafeNonRetaliatoryPrey, bool HuntInProgress = false);
 
 public sealed record FoodWorkerSnapshot(
     int PawnId, string PawnName, int CellX, int CellZ, bool CanCook, bool CanButcher, bool CanHunt, bool CanRefuel);

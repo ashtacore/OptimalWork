@@ -7,7 +7,7 @@ namespace OptimalWork.Tests;
 
 internal static class FoodSupplyChainPlannerTests
 {
-    private static readonly FoodSupplySnapshot Supply = new(24, 6, 0, 0, 0, true, true, false, null, true);
+    private static readonly FoodSupplySnapshot Supply = new(24, 6, 0, 0, 0, true, true, false, null, true, true, true);
     private static readonly FoodWorkerSnapshot Cook = new(1, "Cook", 0, 0, true, true, true, true);
     private static readonly FoodWorkerSnapshot Butcher = new(2, "Butcher", 5, 0, false, true, false, false);
     private static readonly FoodWorkerSnapshot Hunter = new(3, "Hunter", 8, 0, false, false, true, false);
@@ -103,6 +103,98 @@ internal static class FoodSupplyChainPlannerTests
         var blocked = FoodSupplyChainPlanner.Plan(supply, [], [Cook], false, false);
         Require(blocked.Alerts.Single().Label == "Food < 24h: stove out of fuel or power",
             "A stove without a feasible refill needs an actionable alert.");
+    }
+
+    public static void DisallowedMealsStillTriggerShortage()
+    {
+        double meals = FoodDietBudget.ComputePermittedNutrition([12, 12], [(30, [])]);
+        var plan = FoodSupplyChainPlanner.Plan(Supply with { ReadyMealNutrition = meals }, [], [], false, false);
+        Require(plan.IsCriticalShortage && plan.NutritionShortfall == 24 && plan.Alerts.Count == 1,
+            "A stockpile of meals excluded by every eater's diet must not hide a shortage.");
+    }
+
+    public static void MixedDietsShareStacksWithoutDoubleSpending()
+    {
+        double sharedOnly = FoodDietBudget.ComputePermittedNutrition([10, 10], [(10, [0, 1])]);
+        double withRestrictedMeals = FoodDietBudget.ComputePermittedNutrition([10, 10], [(10, [0, 1]), (15, [0])]);
+        double restrictedOnly = FoodDietBudget.ComputePermittedNutrition([10, 10], [(15, [0])]);
+        Require(sharedOnly == 10 && withRestrictedMeals == 20 && restrictedOnly == 10,
+            "Share the flexible stack once and assign restricted food only up to its compatible eater's demand.");
+    }
+
+    public static void ActiveBillsThatExcludeAvailableIngredientsEmitBlockers()
+    {
+        var plan = FoodSupplyChainPlanner.Plan(Supply with
+        {
+            RawCookableNutrition = 4,
+            UnbutcheredCorpseNutrition = 14,
+            HasFeasibleCookBill = false,
+            HasFeasibleButcherBill = false
+        }, [Target(1, FoodActionKind.CookMeal), Target(5, FoodActionKind.ButcherCorpse)],
+            [Cook, Butcher], false, false);
+        Require(plan.Actions.Count == 0 &&
+            plan.Alerts.Select(alert => alert.Label).SequenceEqual(
+                ["Food < 24h: no cooking bill can use the available ingredients",
+                 "Food < 24h: no butcher bill can use the available carcasses"]) &&
+            plan.Alerts.All(alert => alert.Explanation.Contains("ingredient filters and radius", StringComparison.Ordinal)),
+            "An active bill that cannot use the available rice or carcass must tell the player how to unblock it.");
+    }
+
+    public static void MarkedPreyWithoutAnEligibleHunterBlocksNewDesignations()
+    {
+        var plan = FoodSupplyChainPlanner.Plan(Supply,
+            [Target(1, FoodActionKind.HuntMarkedPrey, 12, marked: true), Target(2, FoodActionKind.AutoDesignateHunt, 20, safe: true)],
+            [Hunter], true, false, 24, (_, _, _) => false);
+        Require(plan.Actions.Count == 0 && plan.Alerts.Single().Label == "Food < 24h: marked prey cannot be hunted" &&
+            plan.Alerts.Single().Explanation.Contains("hunting weapon", StringComparison.Ordinal),
+            "An inaccessible or unstaffed hunt should explain the staffing problem and never add more designations.");
+    }
+
+    public static void InProgressHuntCountsWithoutASecondHunter()
+    {
+        var plan = FoodSupplyChainPlanner.Plan(Supply,
+            [Target(1, FoodActionKind.HuntMarkedPrey, 18, marked: true) with { HuntInProgress = true }],
+            [], false, false);
+        Require(plan.Actions.Count == 0 && plan.Alerts.Count == 0,
+            "A marked animal already being hunted covers its part of the gap without another hunter.");
+    }
+
+    public static void PartiallyCoveredHuntingGapAsksForMoreMarkedPrey()
+    {
+        var plan = FoodSupplyChainPlanner.Plan(Supply,
+            [Target(1, FoodActionKind.HuntMarkedPrey, 10, marked: true)], [Hunter], false, false);
+        Require(plan.Actions.Single().TargetThingId == 1 &&
+            plan.Alerts.Single().Label == "Food < 24h: more marked prey needed",
+            "A partial hunting supply should request more marks while still scheduling the existing hunt.");
+    }
+
+    public static void NearMatureOutdoorCropForecastSurvivesMidnight()
+    {
+        var supply = Supply with { ReadyMealNutrition = 6 };
+        FoodSupplyChainPlan PlanWithLight(double localLight, bool roofed, double temperature)
+        {
+            bool ready = CropGrowthForecast.ReachesMaturityWithinDay(0.94, 5, 1, temperature, roofed, localLight, 1);
+            return FoodSupplyChainPlanner.Plan(supply with { StandingCropNutritionReadyWithinHorizon = ready ? 18 : 0 },
+                [], [], false, false);
+        }
+
+        Require(PlanWithLight(1, false, 1).Alerts.Count == 0 && PlanWithLight(0, false, 1).Alerts.Count == 0 &&
+            PlanWithLight(0, true, 1).Alerts.Count == 1 && PlanWithLight(0, false, 0).Alerts.Count == 1,
+            "The same field covers tomorrow's gap at noon and midnight, but darkness under a roof and freezing halt growth.");
+    }
+
+    public static void CookingLeavesTheOnlyHunterAvailableForParallelWork()
+    {
+        var plan = FoodSupplyChainPlanner.Plan(
+            Supply with { RawCookableNutrition = 3, UnbutcheredCorpseNutrition = 4 },
+            [Target(1, FoodActionKind.CookMeal), Target(5, FoodActionKind.ButcherCorpse),
+             Target(8, FoodActionKind.HuntMarkedPrey, 11, marked: true)],
+            [Cook with { CellX = 1, CanButcher = false, CanRefuel = false },
+             Cook with { PawnId = 4, CellX = 3, CanButcher = false, CanHunt = false, CanRefuel = false },
+             Butcher], false, false);
+        Require(plan.Actions.Select(action => (action.ActionKind, action.WorkerPawnId)).SequenceEqual(
+            [(FoodActionKind.CookMeal, 4), (FoodActionKind.ButcherCorpse, 2), (FoodActionKind.HuntMarkedPrey, 1)]),
+            "A farther cook-only pawn frees the closer cross-trained cook to hunt while a third pawn butchers.");
     }
 
     private static FoodTargetSnapshot Target(int id, FoodActionKind kind, double nutrition = 0,

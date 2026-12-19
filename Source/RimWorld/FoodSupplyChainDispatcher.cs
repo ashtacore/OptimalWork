@@ -20,9 +20,12 @@ internal static class FoodSupplyChainDispatcher
     internal static void EvaluateAndQueue(Map map, OptimalWorkMapComponent component, AutomationMode mode, int tick)
     {
         var colonists = map.mapPawns.FreeColonistsSpawned;
-        double demand = map.mapPawns.FreeColonistsAndPrisonersSpawned.Sum(pawn => pawn.needs.food is { } need
-            ? (double)need.FoodFallPerTickAssumingCategory(HungerCategory.Fed, ignoreMalnutrition: true) * GenDate.TicksPerDay
-            : 0);
+        var eaters = map.mapPawns.FreeColonistsAndPrisonersSpawned
+            .Where(pawn => pawn.needs.food is not null).ToArray();
+        var eaterDemand = eaters.Select(pawn =>
+            (double)pawn.needs.food.FoodFallPerTickAssumingCategory(HungerCategory.Fed, ignoreMalnutrition: true) *
+            GenDate.TicksPerDay).ToArray();
+        double demand = eaterDemand.Sum();
         bool canQueue = mode is AutomationMode.Recommend or AutomationMode.Auto;
         bool allowDesignation = mode == AutomationMode.Auto &&
             LoadedModManager.GetMod<OptimalWorkMod>()?.AllowAutoDesignateHunts == true;
@@ -52,7 +55,7 @@ internal static class FoodSupplyChainDispatcher
             workerScanners.Add(pawn.thingIDNumber, (pawn, scanners));
         }
 
-        double meals = 0;
+        var mealStacks = new List<(double Nutrition, IReadOnlyList<int> Eaters)>();
         double raw = 0;
         foreach (var thing in map.listerThings.ThingsInGroup(ThingRequestGroup.FoodSourceNotPlantOrTree))
         {
@@ -61,23 +64,40 @@ internal static class FoodSupplyChainDispatcher
             bool meal = IsMeal(thing.def);
             if ((!meal && !IsCookable(thing.def)) || !IsAccessible(thing))
                 continue;
-
-            // Budget raw ingredients by their recipe nutrition, before any cooking yield.
             double nutrition = FoodUtility.NutritionForEater(null, thing) * (double)thing.stackCount;
             if (meal)
-                meals += nutrition;
+            {
+                var permittedEaters = new List<int>();
+                for (int i = 0; i < eaters.Length; i++)
+                {
+                    var eater = eaters[i];
+                    if (eaterDemand[i] > 0 &&
+                        FoodUtility.WillEat(eater, thing, careIfNotAcceptableForTitle: false) &&
+                        eater.foodRestriction?.CurrentFoodPolicy?.Allows(thing) != false)
+                        permittedEaters.Add(i);
+                }
+                if (permittedEaters.Count > 0)
+                    mealStacks.Add((nutrition, permittedEaters));
+            }
             else
+            {
+                // Budget raw ingredients by their recipe nutrition, before any cooking yield.
                 raw += nutrition;
+            }
         }
+        double meals = FoodDietBudget.ComputePermittedNutrition(eaterDemand, mealStacks);
 
         var targets = new List<FoodTargetSnapshot>();
         var things = new Dictionary<int, Thing>();
         var targetKeys = new HashSet<(int ThingId, FoodActionKind Kind)>();
         var assignments = new Dictionary<(FoodActionKind Kind, int Pawn, int Thing), (WorkGiver_Scanner Scanner, string? BillId)>();
+        var unavailableAssignments = new HashSet<(FoodActionKind Kind, int Pawn, int Thing)>();
         double corpses = 0;
         double crops = 0;
         bool cookBill = false;
         bool butcherBill = false;
+        bool feasibleCookBill = false;
+        bool feasibleButcherBill = false;
         bool operationalStove = false;
         bool operationalCookBill = false;
         var unfueledCookBills = new HashSet<int>();
@@ -96,9 +116,12 @@ internal static class FoodSupplyChainDispatcher
                     (!plant.sown && map.designationManager.DesignationOn(plant, DesignationDefOf.HarvestPlant) is null))
                     continue;
 
-                // Estimate full maturity from the current growth rate and vanilla's 55% growing time per day.
-                double growthPerDay = properties.growDays > 0 ? plant.GrowthRate * 0.55 / properties.growDays : 0;
-                if ((plant.Growth >= 0.9999f || 1 - plant.Growth <= growthPerDay) && IsAccessible(plant))
+                float artificialGlow = map.glowGrid.GroundGlowAt(plant.Position, ignoreSky: true);
+                if (CropGrowthForecast.ReachesMaturityWithinDay(plant.Growth, properties.growDays,
+                        plant.GrowthRateFactor_Fertility,
+                        plant.GrowthRateFactor_Temperature * plant.GrowthRateFactor_Drought * plant.GrowthRateFactor_NoxiousHaze,
+                        map.roofGrid.Roofed(plant.Position), PlantUtility.GrowthRateFactorFor_Light(plant.def, artificialGlow),
+                        PlantUtility.GrowthRateFactorFor_Light(plant.def, 1f)) && IsAccessible(plant))
                     crops += properties.harvestYield * harvest.GetStatValueAbstract(StatDefOf.Nutrition);
             }
 
@@ -109,6 +132,8 @@ internal static class FoodSupplyChainDispatcher
 
                 bool operational = table.CurrentlyUsableForBills();
                 bool cooks = table.def.AllRecipes.Any(r => IsRecipe(r, FoodActionKind.CookMeal));
+                bool tableCookBill = false;
+                bool tableButcherBill = false;
                 if (cooks)
                 {
                     operationalStove |= operational;
@@ -124,24 +149,30 @@ internal static class FoodSupplyChainDispatcher
                     if (IsRecipe(bill.recipe, FoodActionKind.CookMeal))
                     {
                         cookBill = true;
+                        tableCookBill = true;
                         if (operational)
-                        {
-                            operationalCookBill = true;
                             AddTarget(table, FoodActionKind.CookMeal);
-                        }
                         else if (IsUnfueledStove(table))
-                        {
                             AddTarget(table, FoodActionKind.RefuelStove);
-                            unfueledCookBills.Add(table.thingIDNumber);
-                        }
                     }
                     else if (IsRecipe(bill.recipe, FoodActionKind.ButcherCorpse))
                     {
                         butcherBill = true;
+                        tableButcherBill = true;
                         if (operational)
                             AddTarget(table, FoodActionKind.ButcherCorpse);
                     }
                 }
+
+                if (tableCookBill && raw > 0 && HasFeasibleBill(FoodActionKind.CookMeal, table, operational))
+                {
+                    feasibleCookBill = true;
+                    operationalCookBill |= operational;
+                    if (!operational && IsUnfueledStove(table))
+                        unfueledCookBills.Add(table.thingIDNumber);
+                }
+                if (tableButcherBill && corpses > 0)
+                    feasibleButcherBill |= HasFeasibleBill(FoodActionKind.ButcherCorpse, table, operational);
             }
 
             if (cookBill)
@@ -157,20 +188,22 @@ internal static class FoodSupplyChainDispatcher
 
             if (meals + raw + corpses + crops < demand)
             {
+                var activeHunts = colonists.Select(p => p.CurJob)
+                    .Where(job => job?.def == JobDefOf.Hunt).Select(job => job!.targetA.Thing).ToHashSet();
                 foreach (var designation in map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.Hunt))
-                    if (designation.target.Thing is Pawn prey && IsWildPrey(prey) && IsAccessible(prey))
-                        AddTarget(prey, FoodActionKind.HuntMarkedPrey, EstimateMeatNutrition(prey), marked: true);
+                    if (designation.target.Thing is Pawn prey && IsWildPrey(prey))
+                        AddTarget(prey, FoodActionKind.HuntMarkedPrey, EstimateMeatNutrition(prey), marked: true,
+                            huntInProgress: activeHunts.Contains(prey));
 
                 if (allowDesignation)
                     foreach (var prey in map.mapPawns.AllPawnsSpawned)
-                        if (IsSafePrey(prey) && IsAccessible(prey) &&
-                            map.designationManager.DesignationOn(prey, DesignationDefOf.Hunt) is null)
+                        if (CanAutoDesignate(prey, map) && IsAccessible(prey))
                             AddTarget(prey, FoodActionKind.AutoDesignateHunt, EstimateMeatNutrition(prey), safe: true);
             }
         }
 
         var supply = new FoodSupplySnapshot(demand, meals, raw, corpses, crops, cookBill, operationalStove,
-            unfueledStove.HasValue, unfueledStove, butcherBill);
+            unfueledStove.HasValue, unfueledStove, butcherBill, feasibleCookBill, feasibleButcherBill);
         var plan = FoodSupplyChainPlanner.Plan(supply, targets, workers, allowDesignation, optimalHunting,
             HorizonHours, CanAssign);
         component.ActiveFoodAlerts.Clear();
@@ -183,8 +216,7 @@ internal static class FoodSupplyChainDispatcher
             {
                 if (action.ActionKind == FoodActionKind.AutoDesignateHunt)
                 {
-                    if (allowDesignation && things[action.TargetThingId] is Pawn prey && IsSafePrey(prey) &&
-                        map.designationManager.DesignationOn(prey, DesignationDefOf.Hunt) is null)
+                    if (allowDesignation && things[action.TargetThingId] is Pawn prey && CanAutoDesignate(prey, map))
                         map.designationManager.AddDesignation(new Designation(prey, DesignationDefOf.Hunt));
                     continue;
                 }
@@ -211,52 +243,77 @@ internal static class FoodSupplyChainDispatcher
                 claims.TryCreateClaim(order, mode == AutomationMode.Auto, tick);
 
         bool IsAccessible(Thing thing) => thing.Spawned && !thing.IsForbidden(Faction.OfPlayer) &&
-            colonists.Any(p => !p.Downed && !thing.IsForbidden(p) && !thing.Position.IsForbidden(p) &&
-                p.CanReach(thing, PathEndMode.ClosestTouch, Danger.Some));
+            colonists.Any(p => !p.Downed && CanAccess(p, thing));
 
-        void AddTarget(Thing thing, FoodActionKind kind, double nutrition = 0, bool marked = false, bool safe = false)
+        void AddTarget(Thing thing, FoodActionKind kind, double nutrition = 0, bool marked = false, bool safe = false,
+            bool huntInProgress = false)
         {
             int id = thing.thingIDNumber;
             if (!targetKeys.Add((id, kind)))
                 return;
             things[id] = thing;
-            targets.Add(new(id, thing.LabelShort, thing.Position.x, thing.Position.z, kind, nutrition, marked, safe));
+            targets.Add(new(id, thing.LabelShort, thing.Position.x, thing.Position.z, kind, nutrition, marked, safe, huntInProgress));
         }
 
         bool CanAssign(FoodActionKind kind, int pawnId, int thingId)
         {
-            var key = (kind, pawnId, thingId);
-            if (assignments.ContainsKey(key))
-                return true;
-
             var thing = things[thingId];
             var target = new DispatchTargetKey(DispatchTargetKind.Thing, thingId, thing.Position.x, thing.Position.z);
-            if (occupiedTargets.Contains(thingId) || claims.IsTargetSnoozed(target, tick))
+            return !occupiedTargets.Contains(thingId) && !claims.IsTargetSnoozed(target, tick) &&
+                TryRememberAssignment(kind, pawnId, thing);
+        }
+
+        bool TryRememberAssignment(FoodActionKind kind, int pawnId, Thing thing)
+        {
+            var key = (kind, pawnId, thing.thingIDNumber);
+            if (assignments.ContainsKey(key))
+                return true;
+            if (unavailableAssignments.Contains(key))
                 return false;
 
             var (pawn, scanners) = workerScanners[pawnId];
             foreach (var scanner in scanners)
             {
-                if (TryGetAssignment(kind, pawn, thing, scanner, checkHuntJob: false, out var billId))
+                if (TryGetAssignment(kind, pawn, thing, scanner, out var billId))
                 {
+                    if (kind == FoodActionKind.RefuelStove &&
+                        !FuelSupplyChainDispatcher.PreservesFuelCommitments(pawn, thing, component))
+                        break;
                     assignments[key] = (scanner, billId);
                     return true;
                 }
             }
 
+            unavailableAssignments.Add(key);
             return false;
+        }
+
+        bool HasFeasibleBill(FoodActionKind kind, Building_WorkTable table, bool operational)
+        {
+            if (colonists.Any(p => p.CurJob is { bill: { } bill } job && job.targetA.Thing == table &&
+                    IsRecipe(bill.recipe, kind)))
+                return true;
+
+            return operational
+                ? workers.Any(w => TryRememberAssignment(kind, w.PawnId, table))
+                : workerScanners.Values.Any(entry => entry.Scanners.OfType<WorkGiver_DoBill>()
+                    .Any(scanner => TryGetBillAssignment(kind, entry.Pawn, table, scanner, out _)));
         }
     }
 
-    internal static Job? TryGetJob(Pawn pawn, Thing thing, DispatchOrder order, WorkGiver_Scanner scanner)
+    internal static Job? TryGetJob(Pawn pawn, Thing thing, DispatchOrder order, WorkGiver_Scanner scanner,
+        OptimalWorkMapComponent component)
     {
         if (order.FoodActionKind is not FoodActionKind kind ||
-            !TryGetAssignment(kind, pawn, thing, scanner, checkHuntJob: true, out var billId) ||
+            !TryGetAssignment(kind, pawn, thing, scanner, out var billId) ||
             billId != order.FoodBillLoadId)
             return null;
 
         var job = scanner.JobOnThing(pawn, thing, forced: false);
-        if (job is not null && billId is not null && job.bill?.GetUniqueLoadID() != billId)
+        if (job is not null &&
+            ((billId is not null && job.bill?.GetUniqueLoadID() != billId) ||
+             (kind == FoodActionKind.RefuelStove &&
+              !FuelSupplyChainDispatcher.PreservesFuelCommitments(pawn, thing, component, job))))
         {
             JobMaker.ReturnToPool(job);
             return null;
@@ -265,7 +322,7 @@ internal static class FoodSupplyChainDispatcher
     }
 
     private static bool TryGetAssignment(FoodActionKind kind, Pawn pawn, Thing thing, WorkGiver_Scanner scanner,
-        bool checkHuntJob, out string? billId)
+        out string? billId)
     {
         billId = null;
         switch (kind)
@@ -274,41 +331,50 @@ internal static class FoodSupplyChainDispatcher
                 return !ModsConfig.IsActive(OptimalHuntingPackageId) && IsWildPrey(prey) && CanHunt(pawn) &&
                     pawn.Map.designationManager.DesignationOn(prey, DesignationDefOf.Hunt) is not null &&
                     WorkDispatchHook.IsEligibleTarget(pawn, prey, scanner, checkCandidateList: false, checkShouldSkip: false) &&
-                    (!checkHuntJob || scanner.HasJobOnThing(pawn, prey, forced: false));
+                    scanner.HasJobOnThing(pawn, prey, forced: false);
             case FoodActionKind.RefuelStove when scanner is WorkGiver_Refuel && thing is Building_WorkTable stove:
                 return stove.Faction == Faction.OfPlayer && IsUnfueledStove(stove) && WorkDispatchHook.IsEligibleTarget(pawn, stove, scanner) &&
                     FuelSupplyChainDispatcher.IsRefuelReady(pawn, stove, scanner);
             case FoodActionKind.CookMeal or FoodActionKind.ButcherCorpse when
                 scanner is WorkGiver_DoBill bills && thing is Building_WorkTable table:
-                if (table.Faction != Faction.OfPlayer || !table.CurrentlyUsableForBills() || !bills.ThingIsUsableBillGiver(table) ||
-                    !WorkDispatchHook.IsEligibleTarget(pawn, table, bills, checkShouldSkip: false))
-                    return false;
-
-                var ingredients = new List<ThingCount>();
-                int tick = Find.TickManager.TicksGame;
-                foreach (var bill in table.BillStack.Bills)
-                {
-                    if (!FuelSupplyChainDispatcher.HasEligibleBill(bill) ||
-                        !FuelSupplyChainDispatcher.CanRunBill(pawn, bill, bills, tick))
-                        continue;
-
-                    ingredients.Clear();
-                    if (!FuelSupplyChainDispatcher.TryFindBillIngredients(bill, pawn, table, ingredients))
-                        continue;
-
-                    // Respect the first runnable bill and its ingredient filters on a shared table.
-                    if (!IsRecipe(bill.recipe, kind) ||
-                        (kind == FoodActionKind.ButcherCorpse &&
-                         !ingredients.Any(i => i.Thing is Corpse corpse && IsFreshAnimalCorpse(corpse))))
-                        return false;
-
-                    billId = bill.GetUniqueLoadID();
-                    return true;
-                }
-                return false;
+                return table.Faction == Faction.OfPlayer && table.CurrentlyUsableForBills() &&
+                    TryGetBillAssignment(kind, pawn, table, bills, out billId);
             default:
                 return false;
         }
+    }
+
+    private static bool TryGetBillAssignment(FoodActionKind kind, Pawn pawn, Building_WorkTable table,
+        WorkGiver_DoBill scanner, out string? billId)
+    {
+        billId = null;
+        if (!scanner.ThingIsUsableBillGiver(table) ||
+            !WorkDispatchHook.IsEligibleTarget(pawn, table, scanner, checkCandidateList: false, checkShouldSkip: false))
+            return false;
+
+        var ingredients = new List<ThingCount>();
+        int tick = Find.TickManager.TicksGame;
+        foreach (var bill in table.BillStack.Bills)
+        {
+            if (!FuelSupplyChainDispatcher.HasEligibleBill(bill) ||
+                !FuelSupplyChainDispatcher.CanRunBill(pawn, bill, scanner, tick))
+                continue;
+
+            ingredients.Clear();
+            if (!FuelSupplyChainDispatcher.TryFindBillIngredients(bill, pawn, table, ingredients))
+                continue;
+
+            // Vanilla chooses the first runnable bill, using its live filter and ingredient radius.
+            if (!IsRecipe(bill.recipe, kind) ||
+                !ingredients.Any(i => kind == FoodActionKind.CookMeal
+                    ? IsCookable(i.Thing.def)
+                    : i.Thing is Corpse corpse && IsFreshAnimalCorpse(corpse)))
+                return false;
+
+            billId = bill.GetUniqueLoadID();
+            return true;
+        }
+        return false;
     }
 
     private static bool IsPendingFood(ActiveDispatchClaim claim) =>
@@ -351,7 +417,14 @@ internal static class FoodSupplyChainDispatcher
         prey.Spawned && !prey.Dead && prey.RaceProps.Animal && prey.Faction?.def.humanlikeFaction != true &&
         !PawnUtility.IsPrisonerInPrisonCell(prey) && !prey.InMentalState;
 
-    private static bool IsSafePrey(Pawn prey) => IsWildPrey(prey) && prey.Faction is null && prey.RaceProps.manhunterOnDamageChance <= 0.001f;
+    private static bool CanAutoDesignate(Pawn prey, Map map) => prey.Map == map && IsSafePrey(prey) &&
+        map.designationManager.DesignationOn(prey) is null;
+
+    private static bool IsSafePrey(Pawn prey) => IsWildPrey(prey) && prey.Faction is null &&
+        prey.RaceProps.manhunterOnDamageChance <= 0.001f && prey.RaceProps.DeathActionWorker?.DangerousInMelee != true;
+
+    private static bool CanAccess(Pawn pawn, Thing thing) => !thing.IsForbidden(pawn) &&
+        !thing.Position.IsForbidden(pawn) && pawn.CanReach(thing, PathEndMode.ClosestTouch, Danger.Some);
 
     private static bool IsFreshAnimalCorpse(Corpse corpse) =>
         corpse.InnerPawn.RaceProps.Animal && corpse.GetRotStage() == RotStage.Fresh;
