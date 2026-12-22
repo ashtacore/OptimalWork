@@ -16,6 +16,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
     private CategoryModeOverride modeOverride;
     private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
+    private readonly Dictionary<(int PawnId, string WorkTypeDefName), AppliedPriorityOverride> activeAutoOverrides = new();
     private readonly DispatchStatusPanel statusPanel = new();
     private readonly FuelPowerCollector fuelPowerCollector = new();
     private HashSet<int> criticalLoadThingIds = new();
@@ -404,15 +405,25 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 continue;
             }
 
-            ApplyBaselinePriority(settings, workType, proposal);
+            ApplyBaselinePriority(settings, workType, proposal, recordAutoOverride: true);
         }
     }
 
-    internal void ApplyBaselinePriority(Pawn_WorkSettings settings, WorkTypeDef workType, WorkPriorityProposal proposal)
+    internal void ApplyBaselinePriority(
+        Pawn_WorkSettings settings, WorkTypeDef workType, WorkPriorityProposal proposal, bool recordAutoOverride)
     {
         settings.SetPriority(workType, proposal.ProposedPriority);
-        _baselineChangeTicks[(proposal.PawnId, proposal.WorkTypeDefName)] = Find.TickManager.TicksGame;
+        int tick = Find.TickManager.TicksGame;
+        var key = (proposal.PawnId, proposal.WorkTypeDefName);
+        _baselineChangeTicks[key] = tick;
+        if (recordAutoOverride)
+            activeAutoOverrides[key] = new AppliedPriorityOverride(proposal.CurrentPriority, proposal.ProposedPriority, tick);
+        else
+            activeAutoOverrides.Remove(key);
     }
+
+    internal bool TryGetActiveAutoOverride(int pawnId, string workTypeDefName, out AppliedPriorityOverride activeOverride) =>
+        activeAutoOverrides.TryGetValue((pawnId, workTypeDefName), out activeOverride);
 
     public override void ExposeData()
     {
@@ -421,6 +432,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
         {
             SkillGuards.Clear();
             SkillRoutingRetryTicks.Clear();
+            activeAutoOverrides.Clear();
         }
         Scribe_Values.Look(ref modeOverride, "modeOverride", CategoryModeOverride.Inherit);
         Scribe_Collections.Look(ref criticalLoadThingIds, "criticalLoadThingIds", LookMode.Value);
@@ -457,6 +469,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
             dispatchThingsState = null;
             PendingBaselineProposals.Clear();
             _baselineChangeTicks.Clear();
+            activeAutoOverrides.Clear();
             LastUrgentEvaluationTick = null;
             LastForecastEvaluationTick = null;
             LastFuelPowerForecast = null;

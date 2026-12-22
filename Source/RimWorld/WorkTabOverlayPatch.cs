@@ -11,6 +11,8 @@ internal static class WorkTabOverlayPatch
 {
     private static readonly Color LockColor = new(0.95f, 0.78f, 0.34f, 0.9f);
     private static readonly Color ProposalColor = new(0.4f, 0.87f, 0.95f, 0.9f);
+    private static readonly Color AutoRaisedColor = new(0.43f, 0.93f, 0.46f, 0.9f);
+    private static readonly Color AutoLoweredColor = new(1f, 0.62f, 0.27f, 0.9f);
     private static readonly List<SkillSample> SkillSamples = new();
 
     internal static void BeforeWorkBox(float x, float y, Pawn? p, WorkTypeDef? wType)
@@ -54,8 +56,8 @@ internal static class WorkTabOverlayPatch
                 if (summary.HasSkill)
                 {
                     Text.Font = GameFont.Tiny;
-                    Text.Anchor = TextAnchor.LowerLeft;
-                    Widgets.Label(new Rect(x + 1f, box.yMax - 15f, 15f, 15f),
+                    Text.Anchor = TextAnchor.LowerRight;
+                    Widgets.Label(new Rect(box.xMax - 16f, box.yMax - 14f, 15f, 14f),
                         summary.AverageLevel.ToStringCached());
 
                     var icon = summary.MaxPassion switch
@@ -65,24 +67,42 @@ internal static class WorkTabOverlayPatch
                         _ => null
                     };
                     if (icon is not null)
-                        GUI.DrawTexture(new Rect(x + 1f, y + 1f, 9f, 9f), icon);
+                        GUI.DrawTexture(new Rect(x + 1f, box.yMax - 10f, 9f, 9f), icon);
                 }
             }
 
-            if (component.PriorityLocks.IsLocked(p.thingIDNumber, wType.defName))
+            int pawnId = p.thingIDNumber;
+            string workTypeDefName = wType.defName;
+            if (component.PriorityLocks.IsLocked(pawnId, workTypeDefName))
             {
-                Widgets.DrawBoxSolid(new Rect(box.xMax - 8f, y + 1f, 7f, 2f), LockColor);
-                Widgets.DrawBoxSolid(new Rect(box.xMax - 3f, y + 3f, 2f, 5f), LockColor);
+                Widgets.DrawBoxSolid(new Rect(x + 1f, y + 1f, 7f, 2f), LockColor);
+                Widgets.DrawBoxSolid(new Rect(x + 1f, y + 3f, 2f, 5f), LockColor);
             }
 
-            foreach (var proposal in component.PendingBaselineProposals)
+            WorkPriorityProposal? pendingProposal = null;
+            var proposals = component.PendingBaselineProposals;
+            for (int i = 0; i < proposals.Count; i++)
             {
-                if (proposal.PawnId != p.thingIDNumber || proposal.WorkTypeDefName != wType.defName)
+                var proposal = proposals[i];
+                if (proposal.PawnId != pawnId || proposal.WorkTypeDefName != workTypeDefName)
                     continue;
 
-                Widgets.DrawBoxSolid(new Rect(x + 2f, y + 2f, 4f, 4f), ProposalColor);
+                pendingProposal = proposal;
                 break;
             }
+
+            int currentPriority = 0;
+            AppliedPriorityOverride? activeOverride = null;
+            if (pendingProposal is null && p.workSettings is { Initialized: true } settings &&
+                component.TryGetActiveAutoOverride(pawnId, workTypeDefName, out var applied))
+            {
+                currentPriority = settings.GetPriority(wType);
+                activeOverride = applied;
+            }
+
+            var indicator = WorkCellIndicatorResolver.Resolve(currentPriority, pendingProposal, activeOverride);
+            if (indicator.HasIndicator)
+                DrawOverrideArrow(new Rect(box.xMax - 8f, y + 1f, 7f, 7f), indicator);
         }
         finally
         {
@@ -90,6 +110,24 @@ internal static class WorkTabOverlayPatch
             Text.Font = previousFont;
             Text.Anchor = previousAnchor;
         }
+    }
+
+    private static void DrawOverrideArrow(Rect rect, WorkCellOverrideIndicator indicator)
+    {
+        bool raised = indicator.Direction == WorkCellOverrideDirection.Raised;
+        float left = MathF.Round(rect.x);
+        float top = MathF.Round(rect.y);
+        var color = indicator.Kind == WorkCellOverrideKind.PendingRecommendation
+            ? ProposalColor
+            : raised ? AutoRaisedColor : AutoLoweredColor;
+
+        for (int row = 0; row < 4; row++)
+        {
+            float rowY = top + (raised ? row : 6 - row);
+            Widgets.DrawBoxSolid(new Rect(left + 3 - row, rowY, 1 + 2 * row, 1), color);
+        }
+
+        Widgets.DrawBoxSolid(new Rect(left + 2f, top + (raised ? 4f : 0f), 3f, 3f), color);
     }
 
     internal static void AfterWorkTab(Rect rect, bool __runOriginal)

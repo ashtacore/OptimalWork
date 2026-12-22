@@ -68,7 +68,7 @@ internal sealed class BaselineProposalReviewWindow : Window
                 {
                     if (GetApplyBlocker(proposals[i], out var settings, out var workType) is null)
                     {
-                        component.ApplyBaselinePriority(settings!, workType!, proposals[i]);
+                        component.ApplyBaselinePriority(settings!, workType!, proposals[i], recordAutoOverride: false);
                         proposals.RemoveAt(i);
                     }
                     else
@@ -131,7 +131,7 @@ internal sealed class BaselineProposalReviewWindow : Window
         var apply = new Rect(actionX, row.y + (RowHeight - ButtonHeight) / 2f, ActionWidth, ButtonHeight);
         if (Widgets.ButtonText(apply, "Apply", active: blocker is null))
         {
-            component.ApplyBaselinePriority(settings!, workType!, proposal);
+            component.ApplyBaselinePriority(settings!, workType!, proposal, recordAutoOverride: false);
             return true;
         }
         if (blocker is not null)
