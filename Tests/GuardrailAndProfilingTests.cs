@@ -139,6 +139,78 @@ internal static class GuardrailAndProfilingTests
         }
     }
 
+    internal static void OpportunisticHaulPreservesOnlyTheTrackedMealHold()
+    {
+        const int mealJobId = 456;
+        const int urgentTick = 230;
+        var order = MealTestOrder();
+        CheckQueue(1, mealJobId, playerForced: false, preservesHold: true);
+        CheckQueue(1, mealJobId, playerForced: true, preservesHold: false);
+        CheckQueue(1, 900, playerForced: true, preservesHold: false);
+        CheckQueue(1, 900, playerForced: false, preservesHold: false);
+        CheckQueue(2, mealJobId, playerForced: false, preservesHold: false);
+
+        void CheckQueue(int count, int firstJobId, bool playerForced, bool preservesHold)
+        {
+            var claims = new DispatchClaimCoordinator();
+            Require(claims.TryCreateClaim(order, true, 100), "The cook should claim the stove.");
+            var claim = claims.GetActiveClaims().Single();
+            claims.MarkEatingDeferral(claim, 110, mealJobId);
+
+            bool mealQueued = DispatchClaimCoordinator.IsTrackedMealRunningOrQueued(claim,
+                currentJobId: 700, currentJobIsIngest: false, count, firstJobId, playerForced);
+            claims.RevalidateEatingHold(claim, urgentTick, pawnStillValid: mealQueued,
+                isCurrentlyEatingSameJob: mealQueued, foodLevel: 0.29);
+            Require(claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, urgentTick) == preservesHold,
+                "Only the tracked meal alone and unforced behind an opportunistic haul should survive the urgent pass.");
+        }
+    }
+
+    internal static void FinishingMealStartsHeldWorkOverDiscretionaryJoy()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var order = MealTestOrder();
+        Require(claims.TryCreateClaim(order, true, 100), "The cook should claim the stove.");
+        var claim = claims.GetActiveClaims().Single();
+        Require(WorkerGuardrailScorer.GetDispatchStep(order.Category, 0.29, true, null, 110) ==
+            WorkerDispatchStep.EatFirst, "The hungry cook should eat first.");
+        claims.MarkEatingDeferral(claim, 110, 456);
+
+        Require(NextStep(456, ingest: true, protectedJob: false) == WorkerDispatchStep.Work &&
+            NextStep(789, ingest: false, protectedJob: false) == WorkerDispatchStep.StartHeldWork &&
+            NextStep(789, ingest: false, protectedJob: true) == WorkerDispatchStep.Work,
+            "A full meal should hand the cook directly to held work over discretionary joy while respecting protections.");
+
+        WorkerDispatchStep NextStep(int currentJobId, bool ingest, bool protectedJob) =>
+            WorkerGuardrailScorer.GetPostMealDispatchStep(
+                claims.GetReadyClaimForPawn(order.PawnId, false, 230) == claim,
+                claim.EatWaitStartedTick.HasValue,
+                DispatchClaimCoordinator.IsTrackedMealRunningOrQueued(claim, currentJobId, ingest, 0, null, false),
+                0.35f, isIdleOrDiscretionaryJoy: !ingest, hasPlayerOrUrgentProtection: protectedJob);
+    }
+
+    internal static void FirstCompetingScanHoldsTargetWhenVanillaMealStarts()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var order = MealTestOrder();
+        Require(claims.TryCreateClaim(order, true, 100), "The cook should claim the stove.");
+
+        const int pollTick = 111;
+        const int timeout = pollTick + WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks;
+        Require(!claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick, Probe, forced: true) &&
+            !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick, Probe, emergency: true) &&
+            !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick),
+            "Forced and emergency scans should neither block nor start a meal hold.");
+        Require(claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick, Probe) &&
+            claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick + 1) &&
+            !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick + 1, Probe, forced: true) &&
+            !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick + 1, Probe, emergency: true) &&
+            !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, timeout, Probe),
+            "The first ordinary scan after vanilla starts Ingest should start a bounded hold that cannot renew at its deadline.");
+
+        (bool, int?) Probe(int pawnId) => pawnId == order.PawnId ? (true, 456) : (false, null);
+    }
+
     internal static void SleepingRescuerStartsOrdinaryRescueDirectly()
     {
         var rescue = MealTestOrder() with { Category = AutomationCategory.MedicalTriage,

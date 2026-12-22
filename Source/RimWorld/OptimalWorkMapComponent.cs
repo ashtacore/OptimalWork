@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Stopwatch = System.Diagnostics.Stopwatch;
 using System.Linq;
@@ -26,6 +27,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
     public OptimalWorkMapComponent(Map map) : base(map)
     {
+        ProbeLiveMeal = FindLiveMeal;
     }
 
     public TickBudgetProfiler TickProfiler { get; } = new();
@@ -34,6 +36,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public PrisonerTrainingStore PrisonerTraining { get; } = new();
     public List<WorkPriorityProposal> PendingBaselineProposals { get; } = new();
     public DispatchClaimCoordinator Claims { get; } = new();
+    internal Func<int, (bool IsEatingVanillaMeal, int? MealJobId)> ProbeLiveMeal { get; }
     public AntiBypassGuard SkillGuards { get; } = new();
     // Short cooldown after a failed start probe. Expired guards track their fallback independently.
     internal Dictionary<string, int> SkillRoutingRetryTicks { get; } = new();
@@ -260,6 +263,12 @@ public sealed class OptimalWorkMapComponent : MapComponent
         return null;
     }
 
+    private (bool IsEatingVanillaMeal, int? MealJobId) FindLiveMeal(int pawnId) =>
+        FindDispatchPawn(pawnId) is { } pawn && WorkDispatchHook.CanSelectWork(pawn) &&
+        pawn.CurJob is { playerForced: false } job && job.def == JobDefOf.Ingest
+            ? (true, job.loadID)
+            : (false, null);
+
     internal LocalTargetInfo ResolveDispatchTarget(DispatchTargetKey target)
     {
         var cell = new IntVec3(target.CellX, 0, target.CellZ);
@@ -308,8 +317,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
         {
             var order = claim.Order;
             var pawn = FindDispatchPawn(order.PawnId);
+            bool waitingForMeal = claim.EatWaitStartedTick.HasValue;
+            bool mealRunningOrQueued = pawn is not null && waitingForMeal &&
+                WorkDispatchHook.IsTrackedMealRunningOrQueued(pawn, claim);
             if (pawn is null || pawn.Drafted || pawn.Dead || !pawn.Spawned || pawn.Map != map ||
-                pawn.CurJob?.playerForced == true || pawn.jobs.jobQueue.Count > 0 ||
+                pawn.CurJob?.playerForced == true || (pawn.jobs.jobQueue.Count > 0 && !mealRunningOrQueued) ||
                 pawn.mindState.priorityWork.IsPrioritized ||
                 (claim.Dispatched && pawn.CurJob?.loadID != claim.ActiveJobId))
             {
@@ -337,17 +349,30 @@ public sealed class OptimalWorkMapComponent : MapComponent
             }
 
             if (!claim.Dispatched && order.Category != AutomationCategory.MedicalTriage &&
-                (!WorkDispatchHook.CanSelectWork(pawn) || WorkerGuardrailSampler.IsSleepingLowRest(pawn)))
+                (!WorkDispatchHook.CanSelectWork(pawn, mealRunningOrQueued) ||
+                 WorkerGuardrailSampler.IsSleepingLowRest(pawn)))
             {
                 Claims.ReleaseClaim(order.OrderId, false, tick);
                 continue;
             }
 
-            if (claim.EatWaitStartedTick.HasValue)
+            if (waitingForMeal)
             {
-                Claims.RevalidateEatingHold(claim, tick, WorkDispatchHook.CanSelectWork(pawn),
-                    pawn.CurJob is { } meal && meal.def == JobDefOf.Ingest && meal.loadID == claim.EatingJobId,
-                    WorkerGuardrailSampler.SampleFoodLevel(pawn));
+                double foodLevel = WorkerGuardrailSampler.SampleFoodLevel(pawn);
+                var current = pawn.CurJob;
+                if (WorkerGuardrailScorer.GetPostMealDispatchStep(claim.CanExecute(policy) &&
+                        Claims.GetReadyClaimForPawn(order.PawnId, order.AllowEmergencyPass, tick) == claim,
+                        waitingForMeal, mealRunningOrQueued, foodLevel,
+                        current is null || current is { playerForced: false, def.joyKind: not null },
+                        hasPlayerOrUrgentProtection: current is not null && JobInterruptGuard.IsProtectedJob(current))
+                    == WorkerDispatchStep.StartHeldWork)
+                {
+                    WorkDispatchHook.TryStartHeldWorkAfterMeal(pawn, this, claim, tick);
+                }
+                else
+                {
+                    Claims.RevalidateEatingHold(claim, tick, pawnStillValid: true, mealRunningOrQueued, foodLevel);
+                }
                 continue;
             }
 

@@ -42,7 +42,7 @@ internal static class JobInterruptGuard
             pawn.jobs.jobQueue.Count > 0 || pawn.mindState.priorityWork.IsPrioritized,
             job is not null && IsProtectedJob(job));
 
-    private static bool IsProtectedJob(Job job)
+    internal static bool IsProtectedJob(Job job)
     {
         var def = job.def;
         return !def.playerInterruptible ||

@@ -85,7 +85,7 @@ public sealed class DispatchClaimCoordinator
         return true;
     }
 
-    public void MarkEatingDeferral(ActiveDispatchClaim claim, int currentTick, int mealJobId)
+    public void MarkEatingDeferral(ActiveDispatchClaim claim, int currentTick, int? mealJobId)
     {
         if (claim.EatWaitStartedTick.HasValue || !claim.Accepted || claim.Dispatched ||
             claim.Order.Category == AutomationCategory.MedicalTriage ||
@@ -119,9 +119,30 @@ public sealed class DispatchClaimCoordinator
             ClearEatingDeferral(claim);
     }
 
-    public bool IsTargetHeldByAnotherPawnForMeal(int pollingPawnId, DispatchTargetKey target, int currentTick) =>
-        byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
-        claim.Order.PawnId != pollingPawnId && claim.HasEatingDeferral(currentTick);
+    public static bool IsTrackedMealRunningOrQueued(ActiveDispatchClaim claim, int? currentJobId,
+        bool currentJobIsIngest, int queuedJobCount, int? firstQueuedJobId, bool firstQueuedJobPlayerForced) =>
+        (currentJobIsIngest && (claim.EatingJobId is null || currentJobId == claim.EatingJobId)) ||
+        (claim.EatingJobId is int mealId && queuedJobCount == 1 &&
+         firstQueuedJobId == mealId && !firstQueuedJobPlayerForced);
+
+    public bool IsTargetHeldByAnotherPawnForMeal(int pollingPawnId, DispatchTargetKey target, int currentTick,
+        Func<int, (bool IsEatingVanillaMeal, int? MealJobId)>? probeLiveMeal = null,
+        bool forced = false, bool emergency = false)
+    {
+        if (forced || emergency || !byTarget.TryGetValue(TargetIdentity(target), out var claim) ||
+            claim.Order.PawnId == pollingPawnId || !claim.Accepted || claim.Dispatched ||
+            claim.Order.Category == AutomationCategory.MedicalTriage || !IsPendingLive(claim, currentTick))
+            return false;
+
+        if (claim.HasEatingDeferral(currentTick))
+            return true;
+
+        if (probeLiveMeal?.Invoke(claim.Order.PawnId) is not (true, var mealJobId))
+            return false;
+
+        MarkEatingDeferral(claim, currentTick, mealJobId);
+        return claim.HasEatingDeferral(currentTick);
+    }
 
     public bool ReleaseClaim(string orderId, bool snoozeTarget, int currentTick, int snoozeTicks = 2500)
     {

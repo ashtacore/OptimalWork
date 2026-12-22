@@ -22,7 +22,7 @@ public readonly record struct TaskEnvironmentStress(bool IsDark = false, bool Is
 
 public enum PendingWorkerPreference { None, Incumbent, Accepted }
 
-public enum WorkerDispatchStep { Work, EatFirst }
+public enum WorkerDispatchStep { Work, EatFirst, StartHeldWork }
 
 public static class WorkerGuardrailScorer
 {
@@ -40,6 +40,12 @@ public static class WorkerGuardrailScorer
         AutomationCategory category, double foodLevel, bool mealJobAvailable, int? eatWaitStartedTick, int currentTick) =>
         ShouldDeferForEatingFirst(category, foodLevel, mealJobAvailable, false, eatWaitStartedTick, currentTick)
             ? WorkerDispatchStep.EatFirst : WorkerDispatchStep.Work;
+
+    public static WorkerDispatchStep GetPostMealDispatchStep(bool hasActiveClaim, bool wasWaitingForMeal,
+        bool mealRunningOrQueued, double foodLevel, bool isIdleOrDiscretionaryJoy, bool hasPlayerOrUrgentProtection) =>
+        hasActiveClaim && wasWaitingForMeal && !mealRunningOrQueued &&
+        (float)foodLevel >= (float)EatBeforeWorkFoodThreshold && isIdleOrDiscretionaryJoy && !hasPlayerOrUrgentProtection
+            ? WorkerDispatchStep.StartHeldWork : WorkerDispatchStep.Work;
 
     public static bool CanAssignNonMedicalWork(WorkerNeedState needs) =>
         !needs.IsAsleep || needs.RestLevel >= MinSleepingRestForNonMedical;

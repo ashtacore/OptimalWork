@@ -17,16 +17,16 @@ internal static class SkillRoutingPatches
     internal static void AfterFrameEligibility(WorkGiver_Scanner __instance, Pawn __0, Thing __1, bool __2,
         bool __runOriginal, ref bool __result)
     {
-        if (!__runOriginal || !__result || __2)
+        if (!__runOriginal || !__result)
             return;
 
-        if (IsHeldForMeal(__instance, __0, __1))
+        if (IsHeldForMeal(__instance, __0, __1, __2))
         {
             __result = false;
             return;
         }
 
-        if (__instance is WorkGiver_ConstructFinishFrames scanner &&
+        if (!__2 && __instance is WorkGiver_ConstructFinishFrames scanner &&
             __1 is Frame frame && SkillRoutingAdapter.ShouldDeferFrame(__0, frame, scanner))
         {
             __result = false;
@@ -36,15 +36,16 @@ internal static class SkillRoutingPatches
     internal static void AfterHarvestEligibility(WorkGiver_Scanner __instance, Pawn __0, IntVec3 __1, bool __2,
         bool __runOriginal, ref bool __result)
     {
-        if (__runOriginal && __result && !__2 && IsHeldForMeal(__instance, __0, __1.GetPlant(__0.Map)))
+        if (__runOriginal && __result && !__2 && IsHeldForMeal(__instance, __0, __1.GetPlant(__0.Map), __2))
             __result = false;
     }
 
-    private static bool IsHeldForMeal(WorkGiver_Scanner scanner, Pawn pawn, Thing? thing) =>
-        !scanner.def.emergency && thing is { Map: { } map } &&
+    private static bool IsHeldForMeal(WorkGiver_Scanner scanner, Pawn pawn, Thing? thing, bool forced) =>
+        thing is { Map: { } map } &&
         map.GetComponent<OptimalWorkMapComponent>() is { } component &&
         component.Claims.IsTargetHeldByAnotherPawnForMeal(pawn.thingIDNumber,
-            new(DispatchTargetKind.Thing, thing.thingIDNumber, 0, 0), Find.TickManager.TicksGame);
+            new(DispatchTargetKind.Thing, thing.thingIDNumber, 0, 0), Find.TickManager.TicksGame,
+            component.ProbeLiveMeal, forced, scanner.def.emergency);
 
     internal static void AfterTendEligibility(WorkGiver_TendOther_Humanlike __instance, Pawn __0, Thing __1,
         bool __2, bool __runOriginal, ref bool __result)

@@ -83,34 +83,42 @@ public static class MedicalTriagePlanner
                 break;
 
             visitedDoctors.Clear();
-            TryMatch(patient.PatientId, allowLowRestSleepers: false);
+            TryMatch(patient.PatientId);
         }
 
-        // Keep that coverage while giving each patient their best feasible doctor in urgency order.
-        foreach (var (patient, _, _) in ordered)
-        {
-            int patientId = patient.PatientId;
-            if (!byPatient.TryGetValue(patientId, out var previous))
-                continue;
+        var selected = ordered.Select(entry => entry.Patient.PatientId).Where(byPatient.ContainsKey).ToArray();
+        byPatient.Clear();
+        byDoctor.Clear();
 
-            byDoctor.Remove(previous.Doctor.PawnId);
+        foreach (int patientId in selected)
+        {
             visitedDoctors.Clear();
-            TryMatch(patientId, allowLowRestSleepers: false); // The previous doctor is free.
-            fixedPatients.Add(patientId);
+            TryMatch(patientId, restedOnly: true);
         }
 
         // Each augmentation adds one doctor while retaining every already assigned doctor.
         // Maximum rested coverage was exhausted above, so only uncovered patients can add sleepers.
-        fixedPatients.Clear();
-        foreach (var (patient, _, _) in ordered)
+        foreach (int patientId in selected)
         {
-            if (byPatient.Count >= slots)
-                break;
-            if (byPatient.ContainsKey(patient.PatientId))
+            if (byPatient.ContainsKey(patientId))
                 continue;
 
             visitedDoctors.Clear();
-            TryMatch(patient.PatientId, allowLowRestSleepers: true);
+            if (!TryMatch(patientId, preserveRestTier: true))
+            {
+                // Some patients can only use a rested doctor already matched to someone a sleeper can reach.
+                visitedDoctors.Clear();
+                TryMatch(patientId);
+            }
+        }
+
+        // Improve quality in urgency order while keeping each patient's assigned rest tier.
+        foreach (int patientId in selected)
+        {
+            byDoctor.Remove(byPatient[patientId].Doctor.PawnId);
+            visitedDoctors.Clear();
+            TryMatch(patientId, preserveRestTier: true); // The previous doctor is free.
+            fixedPatients.Add(patientId);
         }
 
         assignedDoctors.UnionWith(byDoctor.Keys);
@@ -150,17 +158,20 @@ public static class MedicalTriagePlanner
 
         return assignments;
 
-        bool TryMatch(int patientId, bool allowLowRestSleepers)
+        bool TryMatch(int patientId, bool restedOnly = false, bool preserveRestTier = false)
         {
+            bool wasRested = byPatient.TryGetValue(patientId, out var previous) &&
+                WorkerGuardrailScorer.CanAssignNonMedicalWork(previous.Doctor.Needs);
             foreach (var candidate in positiveEdges[patientId])
             {
-                if (!allowLowRestSleepers && !WorkerGuardrailScorer.CanAssignNonMedicalWork(candidate.Doctor.Needs))
+                bool rested = WorkerGuardrailScorer.CanAssignNonMedicalWork(candidate.Doctor.Needs);
+                if ((restedOnly && !rested) || (preserveRestTier && rested != wasRested))
                     continue;
 
                 int doctorId = candidate.Doctor.PawnId;
                 if (!visitedDoctors.Add(doctorId) ||
                     (byDoctor.TryGetValue(doctorId, out int previousPatient) &&
-                     (fixedPatients.Contains(previousPatient) || !TryMatch(previousPatient, allowLowRestSleepers))))
+                     (fixedPatients.Contains(previousPatient) || !TryMatch(previousPatient, restedOnly, preserveRestTier))))
                 {
                     continue;
                 }
