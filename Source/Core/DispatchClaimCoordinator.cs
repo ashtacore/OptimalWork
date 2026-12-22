@@ -8,9 +8,12 @@ public sealed class DispatchClaimCoordinator
 {
     private readonly Dictionary<string, ActiveDispatchClaim> claims = new(StringComparer.Ordinal);
     private readonly Dictionary<int, ActiveDispatchClaim> byPawn = new();
+    private readonly Dictionary<int, ActiveDispatchClaim> eatingHoldsByPawn = new();
     private readonly Dictionary<DispatchTargetKey, ActiveDispatchClaim> byTarget = new();
     private readonly Dictionary<DispatchTargetKey, long> snoozedUntil = new();
     private readonly Dictionary<int, int> lastInterrupts = new();
+
+    public bool HasActiveEatingHolds => eatingHoldsByPawn.Count != 0;
 
     public bool TryCreateClaim(DispatchOrder order, bool autoAccepted, int currentTick)
     {
@@ -94,6 +97,7 @@ public sealed class DispatchClaimCoordinator
 
         claim.EatWaitStartedTick = currentTick;
         claim.EatingJobId = mealJobId;
+        eatingHoldsByPawn.Add(claim.Order.PawnId, claim);
         long deadline = (long)currentTick + WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks;
         if (deadline > claim.Order.ExpiresTick)
             claim.Order = claim.Order with { ExpiresTick = (int)Math.Min(deadline, int.MaxValue) };
@@ -101,8 +105,19 @@ public sealed class DispatchClaimCoordinator
 
     public void ClearEatingDeferral(ActiveDispatchClaim claim)
     {
+        int pawnId = claim.Order.PawnId;
+        if (eatingHoldsByPawn.TryGetValue(pawnId, out var tracked) && ReferenceEquals(tracked, claim))
+            eatingHoldsByPawn.Remove(pawnId);
+
         claim.EatWaitStartedTick = null;
         claim.EatingJobId = null;
+    }
+
+    internal void CopyActiveEatingHoldsTo(List<ActiveDispatchClaim> destination)
+    {
+        destination.Clear();
+        foreach (var claim in eatingHoldsByPawn.Values)
+            destination.Add(claim);
     }
 
     public void RevalidateEatingHold(ActiveDispatchClaim claim, int currentTick, bool pawnStillValid,
@@ -235,6 +250,9 @@ public sealed class DispatchClaimCoordinator
 
     public void Clear()
     {
+        foreach (var claim in eatingHoldsByPawn.Values)
+            ClearEatingDeferral(claim);
+
         claims.Clear();
         byPawn.Clear();
         byTarget.Clear();

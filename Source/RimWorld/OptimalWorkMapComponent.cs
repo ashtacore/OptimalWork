@@ -23,6 +23,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     private HashSet<int> criticalLoadThingIds = new();
     private readonly Dictionary<int, Thing> dispatchThingsById = new();
     private readonly Dictionary<int, (Pawn Patient, Pawn? Rescuer)> rescuePatients = new();
+    private readonly List<ActiveDispatchClaim> eatingHoldSnapshot = new();
     private int? dispatchThingsState;
 
     public OptimalWorkMapComponent(Map map) : base(map)
@@ -108,6 +109,14 @@ public sealed class OptimalWorkMapComponent : MapComponent
             tick - forecastTick >= ForecastIntervalTicks;
         bool urgentDue = LastUrgentEvaluationTick is not int urgentTick ||
             tick - urgentTick >= UrgentIntervalTicks;
+        if (!urgentDue && Claims.HasActiveEatingHolds)
+        {
+            // Starting work can change claims, so iterate a reusable snapshot.
+            Claims.CopyActiveEatingHoldsTo(eatingHoldSnapshot);
+            EvaluateDispatchClaims(tick, GetEffectiveMode(AutomationCategory.FuelAndPower),
+                GetEffectiveMode(AutomationCategory.FoodAndRecovery), eatingHoldSnapshot, eatingHoldsOnly: true);
+            eatingHoldSnapshot.Clear();
+        }
         if (!urgentDue && !forecastDue && LastFuelPowerForecast is not null)
             return;
 
@@ -139,7 +148,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 dispatchThingsById.Clear();
                 dispatchThingsState = null;
             }
-            EvaluateDispatchClaims(tick, fuelMode, foodMode);
+            Claims.PruneExpired(tick);
+            EvaluateDispatchClaims(tick, fuelMode, foodMode, Claims.GetActiveClaims());
             ConsumeBedDeliveries();
             EvaluateMedicalTriage(tick);
             bool urgentFuelDue = !forecastDue && fuelMode.HasValue &&
@@ -303,21 +313,24 @@ public sealed class OptimalWorkMapComponent : MapComponent
         bool Matches(Thing thing) => thing.Spawned && thing.Map == map && thing.thingIDNumber == target.ThingId;
     }
 
-    private void EvaluateDispatchClaims(int tick, AutomationMode? fuelMode, AutomationMode? foodMode)
+    private void EvaluateDispatchClaims(int tick, AutomationMode? fuelMode, AutomationMode? foodMode,
+        IReadOnlyList<ActiveDispatchClaim> claims, bool eatingHoldsOnly = false)
     {
-        Claims.PruneExpired(tick);
-        var claims = Claims.GetActiveClaims();
         if (claims.Count == 0)
             return;
 
-        var policy = EffectivePolicy;
-        bool interruptsEnabled = OptimalWorkBootstrap.HarmonyReady &&
+        AutomationPolicy? policy = null;
+        bool interruptsEnabled = !eatingHoldsOnly && OptimalWorkBootstrap.HarmonyReady &&
             LoadedModManager.GetMod<OptimalWorkMod>()?.AllowEmergencyInterrupts == true;
-        foreach (var claim in claims)
+        for (int i = 0; i < claims.Count; i++)
         {
+            var claim = claims[i];
+            bool waitingForMeal = claim.EatWaitStartedTick.HasValue;
+            if (eatingHoldsOnly && !waitingForMeal)
+                continue;
+
             var order = claim.Order;
             var pawn = FindDispatchPawn(order.PawnId);
-            bool waitingForMeal = claim.EatWaitStartedTick.HasValue;
             bool mealRunningOrQueued = pawn is not null && waitingForMeal &&
                 WorkDispatchHook.IsTrackedMealRunningOrQueued(pawn, claim);
             if (pawn is null || pawn.Drafted || pawn.Dead || !pawn.Spawned || pawn.Map != map ||
@@ -328,6 +341,9 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 Claims.ReleasePawnClaims(order.PawnId, tick);
                 continue;
             }
+
+            if (eatingHoldsOnly && mealRunningOrQueued && claim.HasEatingDeferral(tick))
+                continue;
 
             if (!claim.Dispatched && order.Category == AutomationCategory.FuelAndPower &&
                 (fuelMode is not (AutomationMode.Recommend or AutomationMode.Auto) ||
@@ -356,6 +372,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 continue;
             }
 
+            policy ??= EffectivePolicy;
             if (waitingForMeal)
             {
                 double foodLevel = WorkerGuardrailSampler.SampleFoodLevel(pawn);

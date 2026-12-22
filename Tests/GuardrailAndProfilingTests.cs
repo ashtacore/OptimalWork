@@ -176,24 +176,36 @@ internal static class GuardrailAndProfilingTests
             WorkerDispatchStep.EatFirst, "The hungry cook should eat first.");
         claims.MarkEatingDeferral(claim, 110, 456);
 
-        Require(NextStep(229, 456, ingest: true) == WorkerDispatchStep.Work &&
-            NextStep(230, 789, postureWait: true) == WorkerDispatchStep.StartHeldWork &&
-            NextStep(230, 789, postureWait: true, protectedJob: true) == WorkerDispatchStep.Work,
-            "After Ingest, the one-tick posture wait should allow immediate held work unless protected.");
+        const int urgentTick = 110;
+        const int finishTick = urgentTick + 10;
+        var unrelated = order with { OrderId = "other", PawnId = 2, Target = order.Target with { ThingId = 102 },
+            ExpiresTick = urgentTick + TickBudgetProfiler.UrgentIntervalTicks };
+        Require(claims.TryCreateClaim(unrelated, true, urgentTick), "Another pawn should have ordinary pending work.");
+        var eatingHolds = new List<ActiveDispatchClaim>();
+        claims.CopyActiveEatingHoldsTo(eatingHolds);
+        Require(claims.HasActiveEatingHolds && eatingHolds.Count == 1 &&
+            NextStep(eatingHolds[0], finishTick - 1, 456, ingest: true) == WorkerDispatchStep.Work &&
+            NextStep(eatingHolds[0], finishTick, 789, postureWait: true) == WorkerDispatchStep.StartHeldWork &&
+            NextStep(eatingHolds[0], finishTick, 789, postureWait: true, protectedJob: true) == WorkerDispatchStep.Work,
+            "The tick after the last Ingest tick should offer only the cook's held work, even between urgent passes.");
 
         // If no dispatch is attempted during the posture wait, the next pass can still beat Joy.
-        claims.RevalidateEatingHold(claim, 230, pawnStillValid: true, isCurrentlyEatingSameJob: false,
+        claims.RevalidateEatingHold(claim, finishTick, pawnStillValid: true, isCurrentlyEatingSameJob: false,
             foodLevel: 0.35f, isPostureWait: true);
-        Require(NextStep(231, 790, discretionaryJoy: true) == WorkerDispatchStep.StartHeldWork &&
-            NextStep(231, 790, discretionaryJoy: true, protectedJob: true) == WorkerDispatchStep.Work,
+        Require(NextStep(claim, finishTick + 1, 790, discretionaryJoy: true) == WorkerDispatchStep.StartHeldWork &&
+            NextStep(claim, finishTick + 1, 790, discretionaryJoy: true, protectedJob: true) == WorkerDispatchStep.Work,
             "A skipped posture-wait handoff must leave held work available over unprotected Joy.");
+        Require(claims.MarkDispatched(order.OrderId, 791, finishTick + 1) &&
+            !claims.HasActiveEatingHolds && claims.GetReadyClaimForPawn(2, false, finishTick + 1) is not null,
+            "Dispatch should stop per-tick meal polling while ordinary pending work remains.");
 
-        WorkerDispatchStep NextStep(int tick, int currentJobId, bool ingest = false, bool postureWait = false,
+        WorkerDispatchStep NextStep(ActiveDispatchClaim heldClaim, int tick, int currentJobId,
+            bool ingest = false, bool postureWait = false,
             bool discretionaryJoy = false, bool protectedJob = false) =>
             WorkerGuardrailScorer.GetPostMealDispatchStep(
-                claims.GetReadyClaimForPawn(order.PawnId, false, tick) == claim,
-                claim.EatWaitStartedTick.HasValue,
-                DispatchClaimCoordinator.IsTrackedMealRunningOrQueued(claim, currentJobId, ingest, 0, null, false),
+                claims.GetReadyClaimForPawn(heldClaim.Order.PawnId, false, tick) == heldClaim,
+                heldClaim.EatWaitStartedTick.HasValue,
+                DispatchClaimCoordinator.IsTrackedMealRunningOrQueued(heldClaim, currentJobId, ingest, 0, null, false),
                 0.35f, isIdleOrDiscretionaryJoy: discretionaryJoy, isPostureWait: postureWait,
                 hasPlayerOrUrgentProtection: protectedJob);
     }
@@ -215,8 +227,9 @@ internal static class GuardrailAndProfilingTests
             !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick + 1, Probe, forced: true) &&
             !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, pollTick + 1, Probe, emergency: true) &&
             !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, timeout, Probe),
-            "The first ordinary scan after vanilla starts Ingest should start a bounded hold that cannot renew at its deadline.");
+            "The first ordinary scan after a pawn starts eating from a nutrient paste dispenser should start a bounded hold.");
 
+        // Model MealNutrientPaste, the final ingestible returned by the RimWorld adapter.
         (bool, int?) Probe(int pawnId) => pawnId == order.PawnId &&
             WorkerGuardrailScorer.IsVanillaMealIngest(0.34, isNutritionalFood: true, isDrug: false)
                 ? (true, 456) : (false, null);

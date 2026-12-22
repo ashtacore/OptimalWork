@@ -123,9 +123,10 @@ internal static class WorkDispatchHook
     }
 
     internal static bool IsVanillaMealIngest(Job job, double foodLevel) =>
-        job.def == JobDefOf.Ingest && !job.playerForced && job.targetA.Thing is { def: { } food } &&
+        job.def == JobDefOf.Ingest && !job.playerForced && job.targetA.Thing is { def: not null } foodSource &&
         // RimWorld supplies a float. Treat its representation of 35% as the threshold.
         WorkerGuardrailScorer.NeedsFoodBeforeWork(foodLevel) &&
+        FoodUtility.GetFinalIngestibleDef(foodSource) is { } food &&
         WorkerGuardrailScorer.IsVanillaMealIngest(foodLevel, food.IsNutritionGivingIngestible, food.IsDrug);
 
     internal static bool IsTrackedMealRunningOrQueued(Pawn pawn, ActiveDispatchClaim claim)
