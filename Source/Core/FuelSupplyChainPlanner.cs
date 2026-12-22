@@ -20,7 +20,8 @@ public static class FuelSupplyChainPlanner
         Func<int, int, FuelRefillSource?>? getRefillSource, Func<int, int, bool>? canCutMarkedTree,
         Func<ConsumerFuelProjection, IReadOnlyList<FuelStockStack>>? getReachableStock = null,
         IReadOnlyDictionary<string, double>? inFlightFuelByDef = null,
-        IReadOnlyDictionary<int, double>? inFlightRefuelByConsumerId = null)
+        IReadOnlyDictionary<int, double>? inFlightRefuelByConsumerId = null,
+        Func<FuelChainActionKind, int, int, int, string, string?, PendingWorkerPreference>? workerPreference = null)
     {
         var actions = new List<FuelChainAction>();
         var alerts = new List<ColonyBlockerAlert>();
@@ -78,7 +79,8 @@ public static class FuelSupplyChainPlanner
                 (consumer.IsCriticalThreat || consumer.Urgency >= DispatchUrgency.High))
             {
                 var target = consumer.ThingId;
-                foreach (var worker in OrderedWorkers(consumer.CellX, consumer.CellZ, consumer.EnvironmentStress))
+                foreach (var worker in OrderedWorkers(consumer, FuelChainActionKind.RefuelDevice, target, consumer.CellX,
+                    consumer.CellZ, consumer.EnvironmentStress))
                 {
                     if (!worker.CanRefuel || !CanAssign(FuelChainActionKind.RefuelDevice, worker.PawnId, target, fuel))
                         continue;
@@ -133,6 +135,7 @@ public static class FuelSupplyChainPlanner
                 foreach (var tree in candidates.Where(static t => t.IsMarkedForCut))
                 {
                     var eligible = workers.Where(w => w.CanCutPlants && tree.HasAnyEligibleCutter &&
+                        WorkerGuardrailScorer.CanAssignNonMedicalWork(w.Needs) &&
                         (canCutMarkedTree?.Invoke(w.PawnId, tree.ThingId) ??
                             CanAssign(FuelChainActionKind.CutMarkedTree, w.PawnId, tree.ThingId, fuel))).ToArray();
                     if (eligible.Length == 0)
@@ -141,11 +144,10 @@ public static class FuelSupplyChainPlanner
                         continue;
                     }
 
-                    var worker = eligible.Where(w => !usedWorkers.Contains(w.PawnId) &&
-                            CanAssign(FuelChainActionKind.CutMarkedTree, w.PawnId, tree.ThingId, fuel))
-                        .OrderBy(w => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
-                            Distance(w.CellX, w.CellZ, tree.CellX, tree.CellZ), w.MoodRisk, tree.EnvironmentStress))
-                        .ThenBy(static w => w.PawnId).FirstOrDefault();
+                    var worker = OrderedWorkers(consumer, FuelChainActionKind.CutMarkedTree, tree.ThingId,
+                        tree.CellX, tree.CellZ, tree.EnvironmentStress, eligible)
+                        .FirstOrDefault(w =>
+                            CanAssign(FuelChainActionKind.CutMarkedTree, w.PawnId, tree.ThingId, fuel));
                     if (worker is not null)
                         Add(consumer, FuelChainActionKind.CutMarkedTree, worker, tree.ThingId, tree.CellX, tree.CellZ, tree.Label);
                     else
@@ -161,7 +163,8 @@ public static class FuelSupplyChainPlanner
                 {
                     foreach (var tree in candidates.Where(static t => !t.IsMarkedForCut))
                     {
-                        var worker = OrderedWorkers(tree.CellX, tree.CellZ, tree.EnvironmentStress).FirstOrDefault(w => w.CanCutPlants &&
+                        var worker = OrderedWorkers(consumer, FuelChainActionKind.AutoDesignateTree, tree.ThingId,
+                            tree.CellX, tree.CellZ, tree.EnvironmentStress).FirstOrDefault(w => w.CanCutPlants &&
                             CanAssign(FuelChainActionKind.AutoDesignateTree, w.PawnId, tree.ThingId, fuel));
                         if (worker is null)
                             continue;
@@ -191,10 +194,15 @@ public static class FuelSupplyChainPlanner
             var options = (from batch in matching
                            where batch.IsPowered && batch.BillLoadId is not null
                            from worker in workers
-                           where worker.CanRefine && batch.IngredientsByWorker.ContainsKey(worker.PawnId)
-                           orderby WorkerGuardrailScorer.ComputeEffectiveTravelCost(
-                               Distance(worker.CellX, worker.CellZ, batch.CellX, batch.CellZ),
-                               worker.MoodRisk, batch.EnvironmentStress),
+                           where worker.CanRefine && WorkerGuardrailScorer.CanAssignNonMedicalWork(worker.Needs) &&
+                               batch.IngredientsByWorker.ContainsKey(worker.PawnId)
+                           let preference = Preference(consumer, FuelChainActionKind.RefineChemfuel, worker.PawnId,
+                               batch.TableThingId, batch.BillLoadId)
+                           orderby (preference == PendingWorkerPreference.Accepted) descending,
+                               WorkerGuardrailScorer.ComputeEffectiveTravelCost(
+                                   Distance(worker.CellX, worker.CellZ, batch.CellX, batch.CellZ),
+                                   worker.MoodRisk, worker.Needs, batch.EnvironmentStress,
+                                   preference != PendingWorkerPreference.None),
                                batch.TableThingId, worker.PawnId
                            select (Batch: batch, Worker: worker)).ToArray();
             foreach (var (batch, worker) in options)
@@ -259,10 +267,22 @@ public static class FuelSupplyChainPlanner
         bool CanAssign(FuelChainActionKind kind, int pawn, int target, string fuel) =>
             canAssign?.Invoke(kind, pawn, target, fuel) ?? true;
 
-        IOrderedEnumerable<FuelWorkerSnapshot> OrderedWorkers(int x, int z, TaskEnvironmentStress stress) =>
-            workers.Where(w => !usedWorkers.Contains(w.PawnId))
-                .OrderBy(w => WorkerGuardrailScorer.ComputeEffectiveTravelCost(Distance(w.CellX, w.CellZ, x, z), w.MoodRisk, stress))
-                .ThenBy(static w => w.PawnId);
+        PendingWorkerPreference Preference(ConsumerFuelProjection consumer, FuelChainActionKind kind,
+            int pawn, int target, string? bill = null) =>
+            workerPreference?.Invoke(kind, pawn, target, consumer.ThingId, consumer.FuelDefName, bill) ??
+            PendingWorkerPreference.None;
+
+        IEnumerable<FuelWorkerSnapshot> OrderedWorkers(ConsumerFuelProjection consumer, FuelChainActionKind kind,
+            int target, int x, int z, TaskEnvironmentStress stress,
+            IReadOnlyList<FuelWorkerSnapshot>? candidates = null) =>
+            (candidates ?? workers).Where(w => !usedWorkers.Contains(w.PawnId) && WorkerGuardrailScorer.CanAssignNonMedicalWork(w.Needs))
+                .Select(w => (Worker: w, Preference: Preference(consumer, kind, w.PawnId, target)))
+                .OrderByDescending(entry => entry.Preference == PendingWorkerPreference.Accepted)
+                .ThenBy(entry => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
+                    Distance(entry.Worker.CellX, entry.Worker.CellZ, x, z), entry.Worker.MoodRisk,
+                    entry.Worker.Needs, stress, entry.Preference != PendingWorkerPreference.None))
+                .ThenBy(entry => entry.Worker.PawnId)
+                .Select(entry => entry.Worker);
 
         void Add(ConsumerFuelProjection consumer, FuelChainActionKind kind, FuelWorkerSnapshot worker,
             int target, int x, int z, string label, string? billLoadId = null,

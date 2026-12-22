@@ -29,7 +29,8 @@ internal readonly record struct FuelStockStack(int StackId, int Units);
 
 public sealed record FuelWorkerSnapshot(
     int PawnId, string PawnName, int CellX, int CellZ, bool CanRefuel, bool CanCutPlants, bool CanRefine,
-    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable);
+    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable,
+    WorkerNeedState Needs = default);
 
 public sealed record FuelChainAction(
     FuelChainActionKind ActionKind, int WorkerPawnId, string WorkerName, int TargetThingId,

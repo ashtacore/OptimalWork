@@ -13,15 +13,21 @@ internal static class JobInterruptGuard
     {
         var job = pawn.CurJob;
         var def = job?.def;
+        bool canWakeForTriage = order.Category == AutomationCategory.MedicalTriage &&
+            order.Urgency == DispatchUrgency.LifeOrDeath && def == JobDefOf.LayDown &&
+            job is { restUntilHealed: false } && !pawn.Awake();
         bool resumable = def is { playerInterruptible: true } &&
             (def == JobDefOf.Mine || def == JobDefOf.Research || def == JobDefOf.Clean ||
              def == JobDefOf.SmoothFloor || def == JobDefOf.SmoothWall ||
-             def == JobDefOf.CutPlant || def == JobDefOf.CutPlantDesignated || def == JobDefOf.Sow);
+             def == JobDefOf.CutPlant || def == JobDefOf.CutPlantDesignated || def == JobDefOf.Sow ||
+             canWakeForTriage);
 
         return new InterruptEvaluationInput(
             enabled, order.Urgency, GetProtection(pawn, job), resumable,
             pawn.needs?.food?.CurCategory is HungerCategory.UrgentlyHungry or HungerCategory.Starving ||
-            pawn.needs?.rest?.CurCategory == RestCategory.Exhausted,
+            (!canWakeForTriage && pawn.needs?.rest?.CurCategory == RestCategory.Exhausted) ||
+            (order.Category != AutomationCategory.MedicalTriage &&
+             WorkerGuardrailSampler.IsSleepingLowRest(pawn)),
             tick, lastInterruptTick, cooldownTicks);
     }
 
@@ -36,7 +42,7 @@ internal static class JobInterruptGuard
             pawn.jobs.jobQueue.Count > 0 || pawn.mindState.priorityWork.IsPrioritized,
             job is not null && IsProtectedJob(job));
 
-    private static bool IsProtectedJob(Job job)
+    internal static bool IsProtectedJob(Job job)
     {
         var def = job.def;
         return !def.playerInterruptible ||

@@ -46,6 +46,27 @@ internal static class MedicalTriagePlannerTests
             "Give A the backup and B the specialist when that is the only way both patients can receive timely care.");
     }
 
+    internal static void TwoPatientsUseRestedMatchingBeforeWakingLowRestDoctor()
+    {
+        PatientTriageSnapshot[] patients = [Patient(1, 6000), Patient(4, 8000)];
+        var a = Doctor(2, 30);
+        var b = Doctor(3, 10);
+        var s = Doctor(5, 25) with { Needs = new(RestLevel: 0.15, IsAsleep: true) };
+        DoctorPatientEdge[] edges = [Edge(2, 1, 500), Edge(3, 1, 500), Edge(2, 4, 500), Edge(5, 4, 500)];
+
+        var assignments = MedicalTriagePlanner.Plan(patients, [a, b, s], edges);
+        Program.Require(assignments.Count == 2 &&
+            assignments.Single(x => x.PatientId == 1).DoctorId == b.PawnId &&
+            assignments.Single(x => x.PatientId == 4).DoctorId == a.PawnId,
+            "Assign B to P and A to Q to cover both patients without waking S for a quality upgrade.");
+
+        assignments = MedicalTriagePlanner.Plan(patients, [a, s], [..edges, Edge(5, 1, 500)]);
+        Program.Require(assignments.Count == 2 &&
+            assignments.Single(x => x.PatientId == 1).DoctorId == a.PawnId &&
+            assignments.Single(x => x.PatientId == 4).DoctorId == s.PawnId,
+            "Without B, wake S to save the patient that rested coverage leaves unassigned.");
+    }
+
     internal static void SingleSlotGoesToPatientWithLessSlackDespiteLaterDeath()
     {
         var assignment = MedicalTriagePlanner.Plan([Patient(1, 5000), Patient(4, 6000)], [Doctor(2, 30)],
@@ -53,6 +74,17 @@ internal static class MedicalTriagePlannerTests
 
         Program.Require(assignment.PatientId == 4 && assignment.EstimatedSlackTicks == 500,
             "The single slot goes to the patient with 500 ticks of slack over the patient with 4000 ticks of slack.");
+    }
+
+    internal static void SingleSlotGoesToUrgentPatientWhoNeedsLowRestSleeper()
+    {
+        var sleeper = Doctor(2, 10) with { Needs = new(RestLevel: 0.15, IsAsleep: true) };
+        var assignment = MedicalTriagePlanner.Plan([Patient(1), Patient(4)], [sleeper, Doctor(3, 30)],
+            [Edge(2, 1, 8700), Edge(3, 4, 500)], maxMedicalWorkers: 1).Single();
+
+        Program.Require(assignment.PatientId == 1 && assignment.DoctorId == sleeper.PawnId &&
+            assignment.EstimatedSlackTicks == 500,
+            "Spend the only slot on the patient with 500 ticks of slack, even when only the sleeper can help. The other patient has 8700 ticks of slack.");
     }
 
     internal static void DownedDoctorReleasesOnlySlotForBackupInSameCycle()

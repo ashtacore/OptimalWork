@@ -45,7 +45,9 @@ public static class MedicalTriagePlanner
                     long slack = (long)patient.TicksUntilDeath -
                         edge.EstimatedTravelTicks - edge.EstimatedMedicinePickupTicks - edge.EstimatedTendTicks;
                     int slackTicks = (int)Math.Clamp(slack, int.MinValue, int.MaxValue);
-                    if (doctor.HasPendingFuelClaim && GetUrgency(patient, slackTicks) < DispatchUrgency.Critical)
+                    var urgency = GetUrgency(patient, slackTicks);
+                    if ((doctor.HasPendingFuelClaim && urgency < DispatchUrgency.Critical) ||
+                        (!WorkerGuardrailScorer.CanAssignNonMedicalWork(doctor.Needs) && urgency < DispatchUrgency.LifeOrDeath))
                         continue;
 
                     candidates.Add(new(doctor, slackTicks, edge.EstimatedTravelTicks,
@@ -63,7 +65,8 @@ public static class MedicalTriagePlanner
             .DistinctBy(entry => entry.Patient.PatientId).ToArray();
         var positiveEdges = ordered.ToDictionary(entry => entry.Patient.PatientId, entry => entry.Candidates
             .Where(option => option.Slack > 0)
-            .OrderByDescending(option => option.Doctor.TendQualityScore)
+            .OrderBy(option => !WorkerGuardrailScorer.CanAssignNonMedicalWork(option.Doctor.Needs))
+            .ThenByDescending(option => option.Doctor.TendQualityScore)
             .ThenByDescending(option => option.Slack)
             .ThenBy(option => option.TravelTicks)
             .ThenBy(option => option.Doctor.PawnId).ToArray());
@@ -83,16 +86,38 @@ public static class MedicalTriagePlanner
             TryMatch(patient.PatientId);
         }
 
-        // Keep that coverage while giving each patient their best feasible doctor in urgency order.
-        foreach (var (patient, _, _) in ordered)
+        var selected = ordered.Select(entry => entry.Patient.PatientId).Where(byPatient.ContainsKey).ToArray();
+        byPatient.Clear();
+        byDoctor.Clear();
+
+        foreach (int patientId in selected)
         {
-            int patientId = patient.PatientId;
-            if (!byPatient.TryGetValue(patientId, out var previous))
+            visitedDoctors.Clear();
+            TryMatch(patientId, restedOnly: true);
+        }
+
+        // Each augmentation adds one doctor while retaining every already assigned doctor.
+        // Maximum rested coverage was exhausted above, so only uncovered patients can add sleepers.
+        foreach (int patientId in selected)
+        {
+            if (byPatient.ContainsKey(patientId))
                 continue;
 
-            byDoctor.Remove(previous.Doctor.PawnId);
             visitedDoctors.Clear();
-            TryMatch(patientId); // The previous doctor is free, so a match always exists.
+            if (!TryMatch(patientId, preserveRestTier: true))
+            {
+                // Some patients can only use a rested doctor already matched to someone a sleeper can reach.
+                visitedDoctors.Clear();
+                TryMatch(patientId);
+            }
+        }
+
+        // Improve quality in urgency order while keeping each patient's assigned rest tier.
+        foreach (int patientId in selected)
+        {
+            byDoctor.Remove(byPatient[patientId].Doctor.PawnId);
+            visitedDoctors.Clear();
+            TryMatch(patientId, preserveRestTier: true); // The previous doctor is free.
             fixedPatients.Add(patientId);
         }
 
@@ -133,14 +158,20 @@ public static class MedicalTriagePlanner
 
         return assignments;
 
-        bool TryMatch(int patientId)
+        bool TryMatch(int patientId, bool restedOnly = false, bool preserveRestTier = false)
         {
+            bool wasRested = byPatient.TryGetValue(patientId, out var previous) &&
+                WorkerGuardrailScorer.CanAssignNonMedicalWork(previous.Doctor.Needs);
             foreach (var candidate in positiveEdges[patientId])
             {
+                bool rested = WorkerGuardrailScorer.CanAssignNonMedicalWork(candidate.Doctor.Needs);
+                if ((restedOnly && !rested) || (preserveRestTier && rested != wasRested))
+                    continue;
+
                 int doctorId = candidate.Doctor.PawnId;
                 if (!visitedDoctors.Add(doctorId) ||
                     (byDoctor.TryGetValue(doctorId, out int previousPatient) &&
-                     (fixedPatients.Contains(previousPatient) || !TryMatch(previousPatient))))
+                     (fixedPatients.Contains(previousPatient) || !TryMatch(previousPatient, restedOnly, preserveRestTier))))
                 {
                     continue;
                 }

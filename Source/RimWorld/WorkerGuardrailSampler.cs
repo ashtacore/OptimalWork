@@ -6,6 +6,23 @@ namespace OptimalWork.RimWorld;
 
 internal static class WorkerGuardrailSampler
 {
+    internal static WorkerNeedState SampleWorkerNeeds(Pawn pawn)
+    {
+        var mood = pawn.needs?.mood;
+        double moodLevel = mood?.CurLevelPercentage ?? 0.5f;
+        return new(
+            pawn.needs?.rest?.CurLevelPercentage ?? 1f,
+            !pawn.Awake(),
+            SampleFoodLevel(pawn),
+            mood is null ? 0 : mood.CurInstantLevelPercentage - moodLevel);
+    }
+
+    internal static double SampleFoodLevel(Pawn pawn) => pawn.needs?.food?.CurLevelPercentage ?? 1f;
+
+    internal static bool IsSleepingLowRest(Pawn pawn) =>
+        !pawn.Awake() && (pawn.needs?.rest?.CurLevelPercentage ?? 1f) <
+            (float)WorkerGuardrailScorer.MinSleepingRestForNonMedical;
+
     internal static MoodRiskLevel SampleMoodRisk(Pawn pawn)
     {
         var breaker = pawn.mindState?.mentalBreaker;

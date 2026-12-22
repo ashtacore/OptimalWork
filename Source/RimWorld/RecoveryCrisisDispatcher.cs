@@ -40,7 +40,9 @@ internal static class RecoveryCrisisDispatcher
         var claims = component.Claims;
         claims.PruneExpired(tick);
         var active = claims.GetActiveClaims();
-        var pending = active.Where(c => !c.Dispatched && c.Order.CrisisActionKind.HasValue).ToArray();
+        var pending = active.Where(c => !c.Dispatched && c.Order.CrisisActionKind.HasValue &&
+            !c.HasEatingDeferral(tick)).ToArray();
+        var pendingByPawn = pending.ToDictionary(c => c.Order.PawnId);
         var occupiedPawns = active.Except(pending).Select(c => c.Order.PawnId).ToHashSet();
         var occupiedTargets = active.Except(pending).Where(c => c.Order.Target.Kind == DispatchTargetKind.Thing)
             .Select(c => c.Order.Target.ThingId).ToHashSet();
@@ -58,7 +60,8 @@ internal static class RecoveryCrisisDispatcher
                 workers.Add(new(pawn.thingIDNumber, pawn.LabelShort, pawn.Position.x, pawn.Position.z,
                     scanners.Any(g => g is WorkGiver_HaulGeneral or WorkGiver_HaulCorpses),
                     scanners.Any(g => g is WorkGiver_PlantsCut), scanners.Any(g => g is WorkGiver_GrowerHarvest),
-                    WorkerGuardrailSampler.SampleMoodRisk(pawn)));
+                    WorkerGuardrailSampler.SampleMoodRisk(pawn),
+                    WorkerGuardrailSampler.SampleWorkerNeeds(pawn)));
         }
 
         foreach (var blight in map.listerThings.ThingsOfDef(ThingDefOf.Blight))
@@ -85,7 +88,7 @@ internal static class RecoveryCrisisDispatcher
         var plan = RecoveryCrisisPlanner.Plan(itemSnapshots, plantSnapshots, workers, weather,
             (kind, pawnId, thingId) => !occupiedTargets.Contains(thingId) &&
                 !claims.IsTargetSnoozed(TargetFor(things[thingId]), tick) && FindAssignment(kind, pawnId, thingId) is not null,
-            maxActions: canQueue ? 8 : 0);
+            maxActions: canQueue ? 8 : 0, workerPreference: WorkerPreference);
         component.ActiveCrisisAlerts.Clear();
         component.ActiveCrisisAlerts.AddRange(plan.Alerts);
 
@@ -102,15 +105,25 @@ internal static class RecoveryCrisisDispatcher
         bool Matches(ActiveDispatchClaim claim, DispatchOrder order) =>
             claim.AutoAccepted == (mode == AutomationMode.Auto) && claim.Order.PawnId == order.PawnId &&
             claim.Order.Target.ThingId == order.Target.ThingId && claim.Order.CrisisActionKind == order.CrisisActionKind &&
-            claim.Order.Urgency == order.Urgency && claim.Order.WorkGiverDefName == order.WorkGiverDefName;
+            claim.Order.WorkGiverDefName == order.WorkGiverDefName;
 
         foreach (var claim in pending)
             if (!orders.Any(order => Matches(claim, order)))
                 claims.ReleaseClaim(claim.Order.OrderId, false, tick);
 
         foreach (var order in orders)
-            if (!pending.Any(claim => Matches(claim, order)))
+        {
+            if (pendingByPawn.TryGetValue(order.PawnId, out var previous) && Matches(previous, order))
+                DispatchClaimCoordinator.RefreshPendingOrder(previous, order);
+            else
                 claims.TryCreateClaim(order, mode == AutomationMode.Auto, tick);
+        }
+
+        PendingWorkerPreference WorkerPreference(CrisisActionKind kind, int pawnId, int thingId) =>
+            pendingByPawn.TryGetValue(pawnId, out var claim) && claim.AutoAccepted == (mode == AutomationMode.Auto) &&
+            claim.Order.Target.ThingId == thingId && claim.Order.CrisisActionKind == kind &&
+            claim.Order.WorkGiverDefName == FindAssignment(kind, pawnId, thingId)?.def.defName
+                ? claim.WorkerPreference : PendingWorkerPreference.None;
 
         void AddPlant(Plant plant, bool threatened)
         {

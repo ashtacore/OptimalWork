@@ -37,6 +37,7 @@ public static class SkillRoutingPlanner
             if (worker.SkillLevel >= task.BackupSkillTarget)
                 trainedWorkers++;
             if (worker.MeetsHardRequirement && worker.IsAvailableNow &&
+                WorkerGuardrailScorer.CanAssignNonMedicalWork(worker.Needs) &&
                 (!task.RequireApprenticeOnly || worker.SkillLevel < task.BackupSkillTarget) &&
                 worker.SkillLevel >= task.MinSkillRequired && worker.SkillLevel <= task.MaxSkillAllowed)
             {
@@ -49,7 +50,7 @@ public static class SkillRoutingPlanner
         bool IsApprentice(SkillWorkerSnapshot worker) => needsTraining && worker.SkillLevel < task.BackupSkillTarget;
 
         long TravelCost(SkillWorkerSnapshot worker) => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
-            (long)Math.Sqrt(Math.Max(0, worker.DistanceToTarget)), worker.MoodRisk, task.EnvironmentStress);
+            (long)Math.Sqrt(Math.Max(0, worker.DistanceToTarget)), worker.MoodRisk, worker.Needs, task.EnvironmentStress);
 
         // A local apprentice can make up one skill level after passion and learning rate tie.
         int ApprenticeSkillRank(SkillWorkerSnapshot worker) =>
@@ -91,8 +92,11 @@ public static class SkillRoutingPlanner
             int bySkill = right.SkillLevel.CompareTo(left.SkillLevel);
             if (bySkill != 0)
                 return bySkill;
-            int byRemainingDistance = left.DistanceToTarget.CompareTo(right.DistanceToTarget);
-            return byRemainingDistance != 0 ? byRemainingDistance : left.PawnId.CompareTo(right.PawnId);
+            int byRemainingDistance = TravelCost(left).CompareTo(TravelCost(right));
+            if (byRemainingDistance != 0)
+                return byRemainingDistance;
+            int byExactDistance = left.DistanceToTarget.CompareTo(right.DistanceToTarget);
+            return byExactDistance != 0 ? byExactDistance : left.PawnId.CompareTo(right.PawnId);
         });
 
         for (int i = 0; i < eligible.Count; i++)

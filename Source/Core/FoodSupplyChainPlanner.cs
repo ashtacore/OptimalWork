@@ -14,7 +14,8 @@ public static class FoodSupplyChainPlanner
     internal static FoodSupplyChainPlan Plan(
         FoodSupplySnapshot supply, IReadOnlyList<FoodTargetSnapshot> targets, IReadOnlyList<FoodWorkerSnapshot> workers,
         bool allowAutoDesignateHunts, bool optimalHuntingActive, double horizonHours,
-        Func<FoodActionKind, int, int, bool>? canAssign)
+        Func<FoodActionKind, int, int, bool>? canAssign,
+        Func<FoodActionKind, int, int, PendingWorkerPreference>? workerPreference = null)
     {
         double demand = supply.DailyNutritionDemand;
         double usable = supply.ReadyMealNutrition + supply.RawCookableNutrition;
@@ -162,12 +163,14 @@ public static class FoodSupplyChainPlanner
                          where !usedWorkers.Contains(worker.PawnId) && Eligible(target, worker)
                          let stress = kind is FoodActionKind.ButcherCorpse or FoodActionKind.HuntMarkedPrey
                              ? target.EnvironmentStress with { InvolvesCorpse = true } : target.EnvironmentStress
+                         let preference = workerPreference?.Invoke(kind, worker.PawnId, target.ThingId) ??
+                             PendingWorkerPreference.None
                          let travelCost = WorkerGuardrailScorer.ComputeEffectiveTravelCost(
                              WorkerGuardrailScorer.ManhattanDistance(target.CellX, target.CellZ, worker.CellX, worker.CellZ),
-                             worker.MoodRisk, stress)
+                             worker.MoodRisk, worker.Needs, stress, preference != PendingWorkerPreference.None)
                          let otherRoleSupply = OtherRoleMinSupply(worker)
                          let coverage = RemainingCoverage(worker.PawnId, target)
-                         orderby coverage.Roles descending, coverage.HuntNutrition descending,
+                         orderby (preference == PendingWorkerPreference.Accepted) descending, coverage.Roles descending, coverage.HuntNutrition descending,
                              otherRoleSupply <= 1, travelCost, otherRoleSupply descending, CapabilityCount(worker),
                              target.ThingId, worker.PawnId
                          select (Target: (FoodTargetSnapshot?)target, Worker: worker))
@@ -307,6 +310,7 @@ public static class FoodSupplyChainPlanner
         }
 
         bool Eligible(FoodTargetSnapshot target, FoodWorkerSnapshot worker) =>
+            WorkerGuardrailScorer.CanAssignNonMedicalWork(worker.Needs) &&
             (target.Kind switch
             {
                 FoodActionKind.RefuelStove => worker.CanRefuel,

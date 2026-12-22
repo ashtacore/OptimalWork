@@ -23,7 +23,8 @@ public sealed record CrisisPlantSnapshot(
 
 public sealed record CrisisWorkerSnapshot(
     int PawnId, string PawnName, int CellX, int CellZ, bool CanHaul, bool CanCutBlight, bool CanHarvest,
-    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable);
+    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable,
+    WorkerNeedState Needs = default);
 
 public sealed record CrisisAction(
     CrisisActionKind ActionKind, int WorkerPawnId, string WorkerName, int TargetThingId, int CellX, int CellZ,
