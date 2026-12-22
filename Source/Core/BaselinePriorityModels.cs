@@ -17,6 +17,7 @@ public sealed record WorkTypeDemandSnapshot(
     bool HasRelevantSkills,
     int MinCoverage,
     double BacklogPressure,
-    bool HasUpcomingCycle);
+    bool HasUpcomingCycle,
+    int NaturalPriority = 0);
 
 public sealed record BaselineOptimizerConfig(int CooldownTicks = 2500, double HysteresisMargin = 1.5, int MaxPriority = 4);

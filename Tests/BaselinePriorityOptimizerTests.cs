@@ -9,6 +9,8 @@ internal static class BaselinePriorityOptimizerTests
 {
     private const string Growing = "Growing";
     private const string Cooking = "Cooking";
+    private const string Construction = "Construction";
+    private const string Mining = "Mining";
 
     public static void ApproachingHarvestKeepsGrowingActiveWithoutIdleDemotion()
     {
@@ -106,6 +108,89 @@ internal static class BaselinePriorityOptimizerTests
             "A disabled expert cannot satisfy coverage or prevent an eligible novice from taking the role.");
     }
 
+    public static void ScarceMountainMinerKeepsMiningAheadOfConstruction()
+    {
+        var miner = Pawn(1, (Mining, Aptitude(10, 1)), (Construction, Aptitude(8, 1)));
+        var builder = Pawn(2, (Mining, Aptitude(2, 3)), (Construction, Aptitude(12, 3)));
+        WorkTypeDemandSnapshot[] demands =
+        [
+            Demand(Construction, pressure: 5) with { NaturalPriority = 900 },
+            Demand(Mining, pressure: 4) with { NaturalPriority = 700 }
+        ];
+
+        var proposals = Evaluate([miner, builder], demands, config: new(HysteresisMargin: 3));
+        Require(proposals.Any(p => p is { PawnId: 2, WorkTypeDefName: Construction, ProposedPriority: 1 }) &&
+            proposals.Any(p => p is { PawnId: 1, WorkTypeDefName: Construction, CurrentPriority: 1, ProposedPriority: 2 or 3 }) &&
+            proposals.All(p => p.PawnId != 1 || p.WorkTypeDefName != Mining),
+            "The sole skilled miner should keep Mining at 1 and demote conflicting Construction even with high hysteresis.");
+    }
+
+    public static void SharedWorkersReceiveProportionalPrimaryAssignments()
+    {
+        var pawns = Enumerable.Range(1, 4)
+            .Select(id => Pawn(id, (Construction, Aptitude(10, 3)), (Mining, Aptitude(10, 3))))
+            .ToArray();
+
+        var proposals = Evaluate(pawns,
+            [Demand(Construction, pressure: 3) with { NaturalPriority = 900 },
+             Demand(Mining, pressure: 1) with { NaturalPriority = 700 }]);
+        var primaries = proposals.Where(p => p.ProposedPriority == 1).ToArray();
+        Require(primaries.Count(p => p.WorkTypeDefName == Construction) == 3 &&
+            primaries.Count(p => p.WorkTypeDefName == Mining) == 1 &&
+            primaries.Select(p => p.PawnId).Distinct().Count() == 4,
+            "A 3:1 backlog should give four interchangeable workers a 3:1 split of dedicated jobs.");
+    }
+
+    public static void ScarcityReservesTheOnlySkilledMinerBeforeTheLargerBacklog()
+    {
+        var dualSpecialist = Pawn(1, (Mining, Aptitude(12, 3)), (Construction, Aptitude(12, 3)));
+        var builder = Pawn(2, (Mining, Aptitude(2, 3)), (Construction, Aptitude(10, 3)));
+
+        var proposals = Evaluate([dualSpecialist, builder], [Demand(Construction, pressure: 5), Demand(Mining, pressure: 1)]);
+
+        Require(proposals.Any(p => p is { PawnId: 1, WorkTypeDefName: Mining, ProposedPriority: 1 }) &&
+            proposals.Any(p => p is { PawnId: 2, WorkTypeDefName: Construction, ProposedPriority: 1 }),
+            "The only skilled miner should stay on Mining even when they are also the best builder and Construction has more work.");
+    }
+
+    public static void UncoveredSecondaryFollowsLiveWorkTabOrder()
+    {
+        const string specialty = "ModSpecialty";
+        const string secondary = "ModSupport";
+        var pawn = Pawn(1, (specialty, Aptitude(10, 1)), (secondary, Aptitude(8, 1)));
+        var locks = new PriorityLockStore();
+        locks.SetCellLock(1, specialty, true);
+
+        foreach (int secondaryOrder in new[] { 700, 900, 1100 })
+        {
+            var proposals = Evaluate([pawn],
+                [Demand(specialty) with { NaturalPriority = 900 }, Demand(secondary) with { NaturalPriority = secondaryOrder }],
+                locks, config: new(HysteresisMargin: 3));
+
+            Require(secondaryOrder < 900 ? proposals.Count == 0 :
+                proposals is [{ PawnId: 1, WorkTypeDefName: secondary, CurrentPriority: 1, ProposedPriority: 2 }],
+                "An uncovered secondary can tie a primary to its left, but must yield if their order ties or reverses.");
+        }
+    }
+
+    public static void LockedPrimaryCountsTowardBacklogAndPreventsSecondaryPromotion()
+    {
+        var miner = Pawn(1, (Mining, Aptitude(10, 1)), (Construction, Aptitude(10, 2)));
+        var builders = Enumerable.Range(2, 3)
+            .Select(id => Pawn(id, (Mining, Aptitude(10, 3)), (Construction, Aptitude(10, 3))));
+        var locks = new PriorityLockStore();
+        locks.SetCellLock(1, Mining, true);
+
+        var proposals = Evaluate([miner, .. builders],
+            [Demand(Construction, pressure: 3) with { NaturalPriority = 900 },
+             Demand(Mining, pressure: 1) with { NaturalPriority = 700 }], locks);
+
+        Require(proposals.Count(p => p.WorkTypeDefName == Construction && p.ProposedPriority == 1) == 3 &&
+            proposals.All(p => p.PawnId != 1 || (p.WorkTypeDefName != Mining && p.ProposedPriority > 1)) &&
+            proposals.All(p => p.WorkTypeDefName != Mining || p.ProposedPriority > 1),
+            "A locked miner should fill the Mining share and keep earlier Construction below their locked priority.");
+    }
+
     private static WorkTypeAptitude Aptitude(int level, int priority, PassionTier passion = PassionTier.None,
         double capacity = 1, bool disabled = false) => new(disabled, priority, new(true, level, passion), capacity);
 
@@ -117,6 +202,8 @@ internal static class BaselinePriorityOptimizerTests
 
     private static IReadOnlyList<WorkPriorityProposal> Evaluate(IReadOnlyList<PawnWorkSnapshot> pawns,
         IReadOnlyList<WorkTypeDemandSnapshot> demands, PriorityLockStore? locks = null,
-        IReadOnlyDictionary<(int, string), int>? changeTicks = null, int tick = 10000) =>
-        BaselinePriorityOptimizer.Evaluate(pawns, demands, locks ?? new(), changeTicks ?? new Dictionary<(int, string), int>(), tick);
+        IReadOnlyDictionary<(int, string), int>? changeTicks = null, int tick = 10000,
+        BaselineOptimizerConfig? config = null) =>
+        BaselinePriorityOptimizer.Evaluate(pawns, demands, locks ?? new(), changeTicks ?? new Dictionary<(int, string), int>(),
+            tick, config);
 }

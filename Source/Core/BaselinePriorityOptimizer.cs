@@ -18,8 +18,9 @@ public static class BaselinePriorityOptimizer
         BaselineOptimizerConfig? config = null)
     {
         config ??= DefaultConfig;
-        var proposals = new List<WorkPriorityProposal>();
-        var candidates = new List<Candidate>(pawns.Count);
+        var plans = new List<WorkPlan>(demands.Count);
+        var primaryByPawn = new Dictionary<int, WorkPlan>(pawns.Count);
+        var opportunityScores = new Dictionary<int, double>(pawns.Count);
         foreach (var demand in demands.OrderBy(demand => demand.DefName, StringComparer.Ordinal))
         {
             bool hasBacklog = demand.BacklogPressure > 0;
@@ -28,9 +29,8 @@ public static class BaselinePriorityOptimizer
             if (coverage == 0)
                 continue;
 
-            candidates.Clear();
-            int fixedCoverage = 0;
-            double bestScore = 0;
+            var plan = new WorkPlan(demand, coverage);
+            plans.Add(plan);
             foreach (var pawn in pawns)
             {
                 // A pawn who cannot perform the active demand cannot fill a coverage slot, even with a locked priority.
@@ -43,21 +43,37 @@ public static class BaselinePriorityOptimizer
                 bool enabled = cell.CurrentPriority > 0;
                 double score = Score(cell, demand.HasRelevantSkills);
                 if (enabled)
-                    bestScore = Math.Max(bestScore, score);
+                {
+                    plan.EnabledCount++;
+                    plan.BestScore = Math.Max(plan.BestScore, score);
+                }
+
                 if (locks.IsLocked(pawn.PawnId, demand.DefName) ||
                     (lastChangeTicks.TryGetValue((pawn.PawnId, demand.DefName), out int lastTick) &&
                      (long)currentTick - lastTick < config.CooldownTicks))
                 {
                     if (enabled)
-                        fixedCoverage++;
+                        plan.FixedCoverage++;
+                    if (hasBacklog && cell.CurrentPriority == 1)
+                    {
+                        plan.PrimaryCount++;
+                        // When multiple fixed primaries tie at 1, the leftmost one runs first.
+                        if (!primaryByPawn.TryGetValue(pawn.PawnId, out var fixedPrimary) ||
+                            demand.NaturalPriority > fixedPrimary.Demand.NaturalPriority)
+                        {
+                            primaryByPawn[pawn.PawnId] = plan;
+                        }
+                    }
                     continue;
                 }
 
-                candidates.Add(new Candidate(pawn, cell.CurrentPriority, score));
+                plan.Candidates.Add(new Candidate(pawn, cell.CurrentPriority, score));
+                if (hasBacklog)
+                    opportunityScores[pawn.PawnId] = opportunityScores.GetValueOrDefault(pawn.PawnId) + score;
             }
 
             // During a quiet period, count existing assignments before activating more workers.
-            candidates.Sort((left, right) =>
+            plan.Candidates.Sort((left, right) =>
             {
                 if (!hasBacklog)
                 {
@@ -73,31 +89,59 @@ public static class BaselinePriorityOptimizer
                 return byIncumbent != 0 ? byIncumbent : left.Pawn.PawnId.CompareTo(right.Pawn.PawnId);
             });
 
-            int openSlots = Math.Max(0, coverage - fixedCoverage);
-            if (openSlots > 0 && candidates.Count > 0)
-                bestScore = Math.Max(bestScore, candidates[0].Score);
+            if (hasBacklog && plan.FixedCoverage < coverage && plan.Candidates.Count > 0)
+                plan.BestScore = Math.Max(plan.BestScore, plan.Candidates[0].Score);
+        }
 
-            for (int i = 0; i < candidates.Count; i++)
+        AssignPrimaries(plans, primaryByPawn, opportunityScores, config);
+
+        var proposals = new List<WorkPriorityProposal>();
+        int maxPriority = Math.Max(1, config.MaxPriority);
+        foreach (var plan in plans)
+        {
+            var demand = plan.Demand;
+            bool hasBacklog = demand.BacklogPressure > 0;
+            int openSlots = Math.Max(0, plan.Coverage - plan.FixedCoverage - plan.AssignedPrimaries);
+            foreach (var candidate in plan.Candidates)
             {
-                var candidate = candidates[i];
+                primaryByPawn.TryGetValue(candidate.Pawn.PawnId, out var primary);
+                bool isPrimary = primary == plan;
                 int current = candidate.CurrentPriority;
-                if (current == 0 ? i >= openSlots : !hasBacklog)
-                    continue;
+                if (!isPrimary)
+                {
+                    if (current == 0)
+                    {
+                        if (openSlots <= 0)
+                            continue;
+                        openSlots--;
+                    }
+                    else
+                    {
+                        openSlots--;
+                        if (!hasBacklog)
+                            continue;
+                    }
+                }
 
-                double pressure = hasBacklog ? Math.Min(demand.BacklogPressure, PointsPerPriority) : 0;
-                double target = hasBacklog
-                    ? 1 + (bestScore - candidate.Score - pressure) / PointsPerPriority
-                    : 3;
-                int proposed = (int)Math.Round(Math.Clamp(target, 1, Math.Max(1, config.MaxPriority)),
+                double target = isPrimary ? 1 : hasBacklog ? AptitudeTarget(plan, candidate) : 3;
+                bool leftOfPrimary = hasBacklog && primary is not null && !isPrimary &&
+                    demand.NaturalPriority >= primary.Demand.NaturalPriority;
+                if (hasBacklog && primary is not null && !isPrimary && (leftOfPrimary || plan.PrimaryCount > 0))
+                    target = Math.Max(2, target);
+
+                int proposed = (int)Math.Round(Math.Clamp(target, 1, maxPriority),
                     MidpointRounding.AwayFromZero);
-                if (proposed == current || (current > 0 &&
+                bool resolvesConflict = leftOfPrimary && current == 1 && proposed >= 2;
+                if (proposed == current || (current > 0 && !resolvesConflict &&
                     (Math.Abs(target - current) - 0.5) * PointsPerPriority <= config.HysteresisMargin))
                 {
                     continue;
                 }
 
                 string reason;
-                if (current == 0)
+                if (resolvesConflict)
+                    reason = "Keep secondary work below the primary specialty so Work tab order does not starve it.";
+                else if (current == 0)
                     reason = demand.HasUpcomingCycle && !hasBacklog
                         ? "Maintain coverage for the upcoming work cycle."
                         : "Fill a colony coverage slot.";
@@ -112,6 +156,93 @@ public static class BaselinePriorityOptimizer
 
         return proposals.AsReadOnly();
     }
+
+    private static void AssignPrimaries(
+        List<WorkPlan> plans,
+        Dictionary<int, WorkPlan> primaryByPawn,
+        Dictionary<int, double> opportunityScores,
+        BaselineOptimizerConfig config)
+    {
+        var backlogs = plans.Where(plan => plan.Demand.BacklogPressure > 0)
+            .OrderByDescending(plan => plan.Demand.BacklogPressure)
+            .ThenBy(plan => plan.Demand.DefName, StringComparer.Ordinal)
+            .ToArray();
+
+        foreach (var plan in backlogs)
+        {
+            // A full priority step below the strongest available aptitude defines the competitive pool.
+            double strongest = plan.Candidates.Count == 0 ? plan.BestScore :
+                Math.Max(plan.BestScore, plan.Candidates[0].Score);
+            plan.Scarcity = plan.PrimaryCount + plan.Candidates.Count(candidate =>
+                candidate.Score >= strongest - PointsPerPriority);
+            plan.PrimaryCandidates = plan.Candidates
+                .Where(candidate => candidate.CurrentPriority <= 1 ||
+                    (candidate.CurrentPriority - 1.5) * PointsPerPriority > config.HysteresisMargin)
+                .OrderByDescending(candidate => candidate.Score)
+                .ThenBy(candidate => opportunityScores[candidate.Pawn.PawnId] - candidate.Score)
+                .ThenBy(candidate => candidate.CurrentPriority == 0 ? int.MaxValue : candidate.CurrentPriority)
+                .ThenBy(candidate => candidate.Pawn.PawnId)
+                .ToArray();
+        }
+
+        // Seed scarce work first, preserving any fixed priority-1 coverage.
+        foreach (var plan in backlogs.Where(plan => plan.PrimaryCount == 0).OrderBy(plan => plan.Scarcity))
+        {
+            if (FindPrimary(plan, additional: false) is { } candidate)
+                Assign(plan, candidate);
+        }
+
+        while (true)
+        {
+            WorkPlan? next = null;
+            Candidate worker = default;
+            double highestAverage = 0;
+            foreach (var plan in backlogs)
+            {
+                double average = plan.Demand.BacklogPressure / (plan.PrimaryCount + 1);
+                if (average <= highestAverage || FindPrimary(plan, additional: true) is not { } candidate)
+                    continue;
+                next = plan;
+                worker = candidate;
+                highestAverage = average;
+            }
+
+            if (next is null)
+                break;
+            Assign(next, worker);
+        }
+
+        Candidate? FindPrimary(WorkPlan plan, bool additional)
+        {
+            foreach (var candidate in plan.PrimaryCandidates)
+            {
+                if (primaryByPawn.ContainsKey(candidate.Pawn.PawnId))
+                    continue;
+
+                // Extra primaries still need priority-1 aptitude and room to activate an off cell.
+                if (additional && (AptitudeTarget(plan, candidate) >= 1.5 ||
+                    (candidate.CurrentPriority == 0 && plan.EnabledCount + plan.NewPrimaries >= plan.Coverage)))
+                {
+                    continue;
+                }
+                return candidate;
+            }
+
+            return null;
+        }
+
+        void Assign(WorkPlan plan, Candidate candidate)
+        {
+            primaryByPawn.Add(candidate.Pawn.PawnId, plan);
+            plan.PrimaryCount++;
+            plan.AssignedPrimaries++;
+            if (candidate.CurrentPriority == 0)
+                plan.NewPrimaries++;
+        }
+    }
+
+    private static double AptitudeTarget(WorkPlan plan, Candidate candidate) =>
+        1 + (plan.BestScore - candidate.Score - Math.Min(plan.Demand.BacklogPressure, PointsPerPriority)) / PointsPerPriority;
 
     private static double Score(WorkTypeAptitude cell, bool hasRelevantSkills)
     {
@@ -128,4 +259,19 @@ public static class BaselinePriorityOptimizer
     }
 
     private readonly record struct Candidate(PawnWorkSnapshot Pawn, int CurrentPriority, double Score);
+
+    private sealed class WorkPlan(WorkTypeDemandSnapshot demand, int coverage)
+    {
+        public WorkTypeDemandSnapshot Demand { get; } = demand;
+        public int Coverage { get; } = coverage;
+        public List<Candidate> Candidates { get; } = new();
+        public Candidate[] PrimaryCandidates { get; set; } = [];
+        public int EnabledCount { get; set; }
+        public int FixedCoverage { get; set; }
+        public double BestScore { get; set; }
+        public int Scarcity { get; set; }
+        public int PrimaryCount { get; set; }
+        public int AssignedPrimaries { get; set; }
+        public int NewPrimaries { get; set; }
+    }
 }

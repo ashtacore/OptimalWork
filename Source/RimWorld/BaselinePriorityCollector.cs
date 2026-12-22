@@ -245,7 +245,8 @@ internal static class BaselinePriorityCollector
             // Bound the effect of large queues so aptitude still distinguishes specialists.
             double pressure = Math.Min(5, Math.Log2(1d + work) * 2);
             demands.Add(new WorkTypeDemandSnapshot(workType.defName, workType.labelShort ?? workType.label,
-                workType.alwaysStartActive, workType.relevantSkills is { Count: > 0 }, minimum, pressure, upcoming));
+                workType.alwaysStartActive, workType.relevantSkills is { Count: > 0 }, minimum, pressure, upcoming,
+                NaturalPriority: workType.naturalPriority));
         }
 
         return demands;
