@@ -265,7 +265,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
     private (bool IsEatingVanillaMeal, int? MealJobId) FindLiveMeal(int pawnId) =>
         FindDispatchPawn(pawnId) is { } pawn && WorkDispatchHook.CanSelectWork(pawn) &&
-        pawn.CurJob is { playerForced: false } job && job.def == JobDefOf.Ingest
+        pawn.CurJob is { } job && WorkDispatchHook.IsVanillaMealIngest(job, WorkerGuardrailSampler.SampleFoodLevel(pawn))
             ? (true, job.loadID)
             : (false, null);
 
@@ -360,10 +360,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
             {
                 double foodLevel = WorkerGuardrailSampler.SampleFoodLevel(pawn);
                 var current = pawn.CurJob;
+                bool isPostureWait = current?.def == JobDefOf.Wait_MaintainPosture;
                 if (WorkerGuardrailScorer.GetPostMealDispatchStep(claim.CanExecute(policy) &&
                         Claims.GetReadyClaimForPawn(order.PawnId, order.AllowEmergencyPass, tick) == claim,
                         waitingForMeal, mealRunningOrQueued, foodLevel,
-                        current is null || current is { playerForced: false, def.joyKind: not null },
+                        current is null || current is { playerForced: false, def.joyKind: not null }, isPostureWait,
                         hasPlayerOrUrgentProtection: current is not null && JobInterruptGuard.IsProtectedJob(current))
                     == WorkerDispatchStep.StartHeldWork)
                 {
@@ -371,17 +372,16 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 }
                 else
                 {
-                    Claims.RevalidateEatingHold(claim, tick, pawnStillValid: true, mealRunningOrQueued, foodLevel);
+                    Claims.RevalidateEatingHold(claim, tick, pawnStillValid: true, mealRunningOrQueued, foodLevel,
+                        isPostureWait);
                 }
                 continue;
             }
 
             // Vanilla's food giver can win before the normal work giver is evaluated.
-            if (!claim.Dispatched && claim.CanExecute(policy) && pawn.CurJob is { } ingest &&
-                ingest.def == JobDefOf.Ingest &&
-                WorkerGuardrailScorer.ShouldDeferForEatingFirst(order.Category,
-                    WorkerGuardrailSampler.SampleFoodLevel(pawn), hasEdibleFoodAvailable: false,
-                    isCurrentlyEating: true, claim.EatWaitStartedTick, tick))
+            if (!claim.Dispatched && claim.CanExecute(policy) && order.Category != AutomationCategory.MedicalTriage &&
+                pawn.CurJob is { } ingest &&
+                WorkDispatchHook.IsVanillaMealIngest(ingest, WorkerGuardrailSampler.SampleFoodLevel(pawn)))
             {
                 Claims.MarkEatingDeferral(claim, tick, ingest.loadID);
             }

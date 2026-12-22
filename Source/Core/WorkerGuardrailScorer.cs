@@ -36,15 +36,20 @@ public static class WorkerGuardrailScorer
     internal static bool NeedsFoodBeforeWork(double foodLevel) =>
         (float)foodLevel < (float)EatBeforeWorkFoodThreshold;
 
+    public static bool IsVanillaMealIngest(double foodLevel, bool isNutritionalFood, bool isDrug) =>
+        foodLevel < EatBeforeWorkFoodThreshold && isNutritionalFood && !isDrug;
+
     public static WorkerDispatchStep GetDispatchStep(
         AutomationCategory category, double foodLevel, bool mealJobAvailable, int? eatWaitStartedTick, int currentTick) =>
         ShouldDeferForEatingFirst(category, foodLevel, mealJobAvailable, false, eatWaitStartedTick, currentTick)
             ? WorkerDispatchStep.EatFirst : WorkerDispatchStep.Work;
 
     public static WorkerDispatchStep GetPostMealDispatchStep(bool hasActiveClaim, bool wasWaitingForMeal,
-        bool mealRunningOrQueued, double foodLevel, bool isIdleOrDiscretionaryJoy, bool hasPlayerOrUrgentProtection) =>
+        bool mealRunningOrQueued, double foodLevel, bool isIdleOrDiscretionaryJoy, bool isPostureWait,
+        bool hasPlayerOrUrgentProtection) =>
         hasActiveClaim && wasWaitingForMeal && !mealRunningOrQueued &&
-        (float)foodLevel >= (float)EatBeforeWorkFoodThreshold && isIdleOrDiscretionaryJoy && !hasPlayerOrUrgentProtection
+        (float)foodLevel >= (float)EatBeforeWorkFoodThreshold && (isIdleOrDiscretionaryJoy || isPostureWait) &&
+        !hasPlayerOrUrgentProtection
             ? WorkerDispatchStep.StartHeldWork : WorkerDispatchStep.Work;
 
     public static bool CanAssignNonMedicalWork(WorkerNeedState needs) =>

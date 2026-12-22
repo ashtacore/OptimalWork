@@ -58,8 +58,7 @@ internal static class WorkDispatchHook
             {
                 var mealJob = MealJobGiver.TryIssueJobPackage(pawn, default).Job;
                 if (mealJob is not null &&
-                    WorkerGuardrailScorer.GetDispatchStep(order.Category, foodLevel, mealJob.def == JobDefOf.Ingest,
-                        claim.EatWaitStartedTick, tick) == WorkerDispatchStep.EatFirst)
+                    IsVanillaMealIngest(mealJob, foodLevel))
                 {
                     component.Claims.MarkEatingDeferral(claim, tick, mealJob.loadID);
                     __result = new ThinkResult(mealJob, __instance);
@@ -122,6 +121,12 @@ internal static class WorkDispatchHook
 
         component.Claims.ReleaseClaim(order.OrderId, false, tick);
     }
+
+    internal static bool IsVanillaMealIngest(Job job, double foodLevel) =>
+        job.def == JobDefOf.Ingest && !job.playerForced && job.targetA.Thing is { def: { } food } &&
+        // RimWorld supplies a float. Treat its representation of 35% as the threshold.
+        WorkerGuardrailScorer.NeedsFoodBeforeWork(foodLevel) &&
+        WorkerGuardrailScorer.IsVanillaMealIngest(foodLevel, food.IsNutritionGivingIngestible, food.IsDrug);
 
     internal static bool IsTrackedMealRunningOrQueued(Pawn pawn, ActiveDispatchClaim claim)
     {

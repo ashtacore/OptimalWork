@@ -22,6 +22,7 @@ internal static class Program
             (nameof(GuardrailAndProfilingTests.OpportunisticHaulPreservesOnlyTheTrackedMealHold), GuardrailAndProfilingTests.OpportunisticHaulPreservesOnlyTheTrackedMealHold),
             (nameof(GuardrailAndProfilingTests.FinishingMealStartsHeldWorkOverDiscretionaryJoy), GuardrailAndProfilingTests.FinishingMealStartsHeldWorkOverDiscretionaryJoy),
             (nameof(GuardrailAndProfilingTests.FirstCompetingScanHoldsTargetWhenVanillaMealStarts), GuardrailAndProfilingTests.FirstCompetingScanHoldsTargetWhenVanillaMealStarts),
+            (nameof(GuardrailAndProfilingTests.IneligibleVanillaIngestDoesNotHoldWork), GuardrailAndProfilingTests.IneligibleVanillaIngestDoesNotHoldWork),
             (nameof(GuardrailAndProfilingTests.InterruptedOrTimedOutMealsReleaseTheTarget), GuardrailAndProfilingTests.InterruptedOrTimedOutMealsReleaseTheTarget),
             (nameof(GuardrailAndProfilingTests.SleepingRescuerStartsOrdinaryRescueDirectly), GuardrailAndProfilingTests.SleepingRescuerStartsOrdinaryRescueDirectly),
             (nameof(GuardrailAndProfilingTests.PendingAssignmentsSurviveMoodFlipsAndYieldToBetterWorkers), GuardrailAndProfilingTests.PendingAssignmentsSurviveMoodFlipsAndYieldToBetterWorkers),

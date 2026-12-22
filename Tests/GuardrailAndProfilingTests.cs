@@ -176,17 +176,26 @@ internal static class GuardrailAndProfilingTests
             WorkerDispatchStep.EatFirst, "The hungry cook should eat first.");
         claims.MarkEatingDeferral(claim, 110, 456);
 
-        Require(NextStep(456, ingest: true, protectedJob: false) == WorkerDispatchStep.Work &&
-            NextStep(789, ingest: false, protectedJob: false) == WorkerDispatchStep.StartHeldWork &&
-            NextStep(789, ingest: false, protectedJob: true) == WorkerDispatchStep.Work,
-            "A full meal should hand the cook directly to held work over discretionary joy while respecting protections.");
+        Require(NextStep(229, 456, ingest: true) == WorkerDispatchStep.Work &&
+            NextStep(230, 789, postureWait: true) == WorkerDispatchStep.StartHeldWork &&
+            NextStep(230, 789, postureWait: true, protectedJob: true) == WorkerDispatchStep.Work,
+            "After Ingest, the one-tick posture wait should allow immediate held work unless protected.");
 
-        WorkerDispatchStep NextStep(int currentJobId, bool ingest, bool protectedJob) =>
+        // If no dispatch is attempted during the posture wait, the next pass can still beat Joy.
+        claims.RevalidateEatingHold(claim, 230, pawnStillValid: true, isCurrentlyEatingSameJob: false,
+            foodLevel: 0.35f, isPostureWait: true);
+        Require(NextStep(231, 790, discretionaryJoy: true) == WorkerDispatchStep.StartHeldWork &&
+            NextStep(231, 790, discretionaryJoy: true, protectedJob: true) == WorkerDispatchStep.Work,
+            "A skipped posture-wait handoff must leave held work available over unprotected Joy.");
+
+        WorkerDispatchStep NextStep(int tick, int currentJobId, bool ingest = false, bool postureWait = false,
+            bool discretionaryJoy = false, bool protectedJob = false) =>
             WorkerGuardrailScorer.GetPostMealDispatchStep(
-                claims.GetReadyClaimForPawn(order.PawnId, false, 230) == claim,
+                claims.GetReadyClaimForPawn(order.PawnId, false, tick) == claim,
                 claim.EatWaitStartedTick.HasValue,
                 DispatchClaimCoordinator.IsTrackedMealRunningOrQueued(claim, currentJobId, ingest, 0, null, false),
-                0.35f, isIdleOrDiscretionaryJoy: !ingest, hasPlayerOrUrgentProtection: protectedJob);
+                0.35f, isIdleOrDiscretionaryJoy: discretionaryJoy, isPostureWait: postureWait,
+                hasPlayerOrUrgentProtection: protectedJob);
     }
 
     internal static void FirstCompetingScanHoldsTargetWhenVanillaMealStarts()
@@ -208,7 +217,32 @@ internal static class GuardrailAndProfilingTests
             !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, timeout, Probe),
             "The first ordinary scan after vanilla starts Ingest should start a bounded hold that cannot renew at its deadline.");
 
-        (bool, int?) Probe(int pawnId) => pawnId == order.PawnId ? (true, 456) : (false, null);
+        (bool, int?) Probe(int pawnId) => pawnId == order.PawnId &&
+            WorkerGuardrailScorer.IsVanillaMealIngest(0.34, isNutritionalFood: true, isDrug: false)
+                ? (true, 456) : (false, null);
+    }
+
+    internal static void IneligibleVanillaIngestDoesNotHoldWork()
+    {
+        CheckIngest(0.60, isNutritionalFood: false, isDrug: true);
+        CheckIngest(0.34, isNutritionalFood: true, isDrug: true);
+        CheckIngest(0.34, isNutritionalFood: false, isDrug: false);
+        CheckIngest(0.35, isNutritionalFood: true, isDrug: false);
+
+        static void CheckIngest(double foodLevel, bool isNutritionalFood, bool isDrug)
+        {
+            var claims = new DispatchClaimCoordinator();
+            var order = MealTestOrder();
+            Require(claims.TryCreateClaim(order, true, 100), "The cook should claim the stove.");
+            Require(!claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, 111, Probe) &&
+                !claims.IsTargetHeldByAnotherPawnForMeal(2, order.Target, 112) &&
+                claims.GetReadyClaimForPawn(order.PawnId, false, order.ExpiresTick) is null,
+                "An ineligible Ingest job must neither block a competing worker nor extend the claim.");
+
+            (bool, int?) Probe(int pawnId) => pawnId == order.PawnId &&
+                WorkerGuardrailScorer.IsVanillaMealIngest(foodLevel, isNutritionalFood, isDrug)
+                    ? (true, 456) : (false, null);
+        }
     }
 
     internal static void SleepingRescuerStartsOrdinaryRescueDirectly()

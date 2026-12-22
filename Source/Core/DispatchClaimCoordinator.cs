@@ -106,16 +106,17 @@ public sealed class DispatchClaimCoordinator
     }
 
     public void RevalidateEatingHold(ActiveDispatchClaim claim, int currentTick, bool pawnStillValid,
-        bool isCurrentlyEatingSameJob, double foodLevel)
+        bool isCurrentlyEatingSameJob, double foodLevel, bool isPostureWait = false)
     {
         if (claim.EatWaitStartedTick is not int started ||
             !claims.TryGetValue(claim.Order.OrderId, out var current) || !ReferenceEquals(current, claim))
             return;
 
+        bool mealInProgressOrTransitioning = isCurrentlyEatingSameJob || isPostureWait;
         if (!pawnStillValid || (long)currentTick - started >= WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks ||
-            (!isCurrentlyEatingSameJob && WorkerGuardrailScorer.NeedsFoodBeforeWork(foodLevel)))
+            (!mealInProgressOrTransitioning && WorkerGuardrailScorer.NeedsFoodBeforeWork(foodLevel)))
             Remove(claim);
-        else if (!isCurrentlyEatingSameJob)
+        else if (!mealInProgressOrTransitioning)
             ClearEatingDeferral(claim);
     }
 
