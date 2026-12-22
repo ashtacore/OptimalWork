@@ -54,15 +54,12 @@ public static class BaselinePriorityOptimizer
                 {
                     if (enabled)
                         plan.FixedCoverage++;
-                    if (hasBacklog && cell.CurrentPriority == 1)
+                    // Keep the first plan in ordinal DefName order when natural priorities tie.
+                    if (hasBacklog && cell.CurrentPriority == 1 &&
+                        (!primaryByPawn.TryGetValue(pawn.PawnId, out var fixedPrimary) ||
+                         demand.NaturalPriority > fixedPrimary.Demand.NaturalPriority))
                     {
-                        plan.PrimaryCount++;
-                        // When multiple fixed primaries tie at 1, the leftmost one runs first.
-                        if (!primaryByPawn.TryGetValue(pawn.PawnId, out var fixedPrimary) ||
-                            demand.NaturalPriority > fixedPrimary.Demand.NaturalPriority)
-                        {
-                            primaryByPawn[pawn.PawnId] = plan;
-                        }
+                        primaryByPawn[pawn.PawnId] = plan;
                     }
                     continue;
                 }
@@ -92,6 +89,9 @@ public static class BaselinePriorityOptimizer
             if (hasBacklog && plan.FixedCoverage < coverage && plan.Candidates.Count > 0)
                 plan.BestScore = Math.Max(plan.BestScore, plan.Candidates[0].Score);
         }
+
+        foreach (var fixedPrimary in primaryByPawn.Values)
+            fixedPrimary.PrimaryCount++;
 
         AssignPrimaries(plans, primaryByPawn, opportunityScores, config);
 
@@ -133,7 +133,7 @@ public static class BaselinePriorityOptimizer
                     MidpointRounding.AwayFromZero);
                 bool resolvesConflict = leftOfPrimary && current == 1 && proposed >= 2;
                 if (proposed == current || (current > 0 && !resolvesConflict &&
-                    (Math.Abs(target - current) - 0.5) * PointsPerPriority <= config.HysteresisMargin))
+                    PriorityChangePoints(target, current) <= config.HysteresisMargin))
                 {
                     continue;
                 }
@@ -188,7 +188,7 @@ public static class BaselinePriorityOptimizer
         // Seed scarce work first, preserving any fixed priority-1 coverage.
         foreach (var plan in backlogs.Where(plan => plan.PrimaryCount == 0).OrderBy(plan => plan.Scarcity))
         {
-            if (FindPrimary(plan, additional: false) is { } candidate)
+            if ((FindPrimary(plan, additional: false) ?? FindAugmentingSeed(plan)) is { } candidate)
                 Assign(plan, candidate);
         }
 
@@ -212,6 +212,39 @@ public static class BaselinePriorityOptimizer
             Assign(next, worker);
         }
 
+        Candidate? FindAugmentingSeed(WorkPlan uncovered)
+        {
+            var pending = new Queue<WorkPlan>();
+            var parents = new Dictionary<WorkPlan, (WorkPlan Plan, Candidate Candidate)>();
+            pending.Enqueue(uncovered);
+
+            // Search shortest paths first to move as few existing seeds as possible.
+            while (pending.TryDequeue(out var plan))
+            {
+                foreach (var candidate in plan.PrimaryCandidates)
+                {
+                    if (primaryByPawn.TryGetValue(candidate.Pawn.PawnId, out var occupied))
+                    {
+                        if (occupied.AssignedPrimaries > 0 && parents.TryAdd(occupied, (plan, candidate)))
+                            pending.Enqueue(occupied);
+                        continue;
+                    }
+
+                    // Each displaced plan keeps its one seed. Only its off-cell count can change.
+                    var replacement = candidate;
+                    while (parents.TryGetValue(plan, out var parent))
+                    {
+                        primaryByPawn[replacement.Pawn.PawnId] = plan;
+                        plan.NewPrimaries = replacement.CurrentPriority == 0 ? 1 : 0;
+                        (plan, replacement) = parent;
+                    }
+                    return replacement;
+                }
+            }
+
+            return null;
+        }
+
         Candidate? FindPrimary(WorkPlan plan, bool additional)
         {
             foreach (var candidate in plan.PrimaryCandidates)
@@ -219,11 +252,16 @@ public static class BaselinePriorityOptimizer
                 if (primaryByPawn.ContainsKey(candidate.Pawn.PawnId))
                     continue;
 
-                // Extra primaries still need priority-1 aptitude and room to activate an off cell.
-                if (additional && (AptitudeTarget(plan, candidate) >= 1.5 ||
-                    (candidate.CurrentPriority == 0 && plan.EnabledCount + plan.NewPrimaries >= plan.Coverage)))
+                if (additional)
                 {
-                    continue;
+                    double target = AptitudeTarget(plan, candidate);
+                    int current = candidate.CurrentPriority;
+                    if (target >= 1.5 ||
+                        (current > 1 && PriorityChangePoints(target, current) <= config.HysteresisMargin) ||
+                        (current == 0 && plan.EnabledCount + plan.NewPrimaries >= plan.Coverage))
+                    {
+                        continue;
+                    }
                 }
                 return candidate;
             }
@@ -233,13 +271,16 @@ public static class BaselinePriorityOptimizer
 
         void Assign(WorkPlan plan, Candidate candidate)
         {
-            primaryByPawn.Add(candidate.Pawn.PawnId, plan);
+            primaryByPawn[candidate.Pawn.PawnId] = plan;
             plan.PrimaryCount++;
             plan.AssignedPrimaries++;
             if (candidate.CurrentPriority == 0)
                 plan.NewPrimaries++;
         }
     }
+
+    private static double PriorityChangePoints(double target, int current) =>
+        (Math.Abs(target - current) - 0.5) * PointsPerPriority;
 
     private static double AptitudeTarget(WorkPlan plan, Candidate candidate) =>
         1 + (plan.BestScore - candidate.Score - Math.Min(plan.Demand.BacklogPressure, PointsPerPriority)) / PointsPerPriority;

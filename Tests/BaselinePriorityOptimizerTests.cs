@@ -72,6 +72,17 @@ internal static class BaselinePriorityOptimizerTests
             "A material change should become eligible when the cooldown expires.");
     }
 
+    public static void MarginalPriorityChangeDoesNotAllocateAnExtraPrimary()
+    {
+        var primary = Pawn(1, (Cooking, Aptitude(12, 1)));
+        var backup = Pawn(2, (Cooking, Aptitude(8, 2)));
+
+        var proposals = Evaluate([primary, backup], [Demand(Cooking, pressure: 2)]);
+
+        Require(proposals.All(p => p.PawnId != 2 || p.WorkTypeDefName != Cooking),
+            "An extra cook should stay at priority 2 when the aptitude gain is within the default hysteresis margin.");
+    }
+
     public static void LockedIncapableDoctorLeavesCoverageForCapableBackup()
     {
         const string doctor = "Doctor";
@@ -170,6 +181,47 @@ internal static class BaselinePriorityOptimizerTests
             Require(secondaryOrder < 900 ? proposals.Count == 0 :
                 proposals is [{ PawnId: 1, WorkTypeDefName: secondary, CurrentPriority: 1, ProposedPriority: 2 }],
                 "An uncovered secondary can tie a primary to its left, but must yield if their order ties or reverses.");
+        }
+    }
+
+    public static void OverlappingBacklogsReassignSeedsForDedicatedCoverage()
+    {
+        var pawnA = Pawn(1, (Mining, Aptitude(12, 3)), (Construction, Aptitude(10, 3)), (Cooking, Aptitude(10, 3)));
+        var pawnB = Pawn(2, (Construction, Aptitude(10, 3)), (Cooking, Aptitude(10, 3)));
+        var pawnC = Pawn(3, (Mining, Aptitude(10, 3)));
+
+        var proposals = Evaluate([pawnA, pawnB, pawnC],
+            [Demand(Mining, pressure: 5), Demand(Construction, pressure: 4), Demand(Cooking, pressure: 2)]);
+        var primaries = proposals.Where(p => p.ProposedPriority == 1).ToArray();
+
+        Require(primaries.Length == 3 &&
+            primaries.Any(p => p is { PawnId: 3, WorkTypeDefName: Mining }) &&
+            primaries.Any(p => p is { PawnId: 2, WorkTypeDefName: Construction }) &&
+            primaries.Any(p => p is { PawnId: 1, WorkTypeDefName: Cooking }),
+            "Moving Mining to pawn C should free pawn A to cook while pawn B keeps Construction.");
+    }
+
+    public static void MultipleLockedPrioritiesStaffOnlyOneDedicatedBacklog()
+    {
+        var pawnA = Pawn(1, (Construction, Aptitude(10, 1)), (Mining, Aptitude(10, 1)));
+        var pawnB = Pawn(2, (Construction, Aptitude(10, 3)), (Mining, Aptitude(10, 3)));
+        WorkTypeDemandSnapshot[] demands =
+        [
+            Demand(Construction, pressure: 5) with { NaturalPriority = 900 },
+            Demand(Mining, pressure: 2) with { NaturalPriority = 600 }
+        ];
+        var cellLocks = new PriorityLockStore();
+        cellLocks.SetCellLock(1, Construction, true);
+        cellLocks.SetCellLock(1, Mining, true);
+        var pawnLock = new PriorityLockStore();
+        pawnLock.TogglePawnLock(1);
+
+        foreach (var locks in new[] { cellLocks, pawnLock })
+        {
+            var proposals = Evaluate([pawnA, pawnB], demands, locks);
+            Require(proposals.Any(p => p is { PawnId: 2, WorkTypeDefName: Mining, ProposedPriority: 1 }) &&
+                proposals.All(p => p.PawnId == 2 && (p.WorkTypeDefName != Construction || p.ProposedPriority >= 2)),
+                "With either lock type, pawn A should keep both locked cells and pawn B should prioritize Mining.");
         }
     }
 
