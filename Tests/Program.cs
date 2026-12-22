@@ -8,6 +8,13 @@ internal static class Program
     {
         (string Name, Action Run)[] tests =
         [
+            (nameof(WorkCellIndicatorTests.DirectionFollowsWorkPriorityOrder), WorkCellIndicatorTests.DirectionFollowsWorkPriorityOrder),
+            (nameof(WorkCellIndicatorTests.PendingRecommendationTakesPrecedenceOverAutoOverride), WorkCellIndicatorTests.PendingRecommendationTakesPrecedenceOverAutoOverride),
+            (nameof(WorkCellIndicatorTests.AutoOverrideShowsOnlyWhileItsPriorityIsCurrent), WorkCellIndicatorTests.AutoOverrideShowsOnlyWhileItsPriorityIsCurrent),
+            (nameof(WorkCellIndicatorTests.ManualPriorityEditsInvalidatePendingRecommendation), WorkCellIndicatorTests.ManualPriorityEditsInvalidatePendingRecommendation),
+            (nameof(WorkCellIndicatorTests.ManualPriorityChangeRetiresAutoOverride), WorkCellIndicatorTests.ManualPriorityChangeRetiresAutoOverride),
+            (nameof(WorkCellIndicatorTests.TooltipExplainsIndicatorAndFormatsOff), WorkCellIndicatorTests.TooltipExplainsIndicatorAndFormatsOff),
+            (nameof(WorkCellIndicatorTests.NoChangeShowsNoIndicator), WorkCellIndicatorTests.NoChangeShowsNoIndicator),
             (nameof(GuardrailAndProfilingTests.StressShiftsTravelCostWithoutDisqualifyingWorkers), GuardrailAndProfilingTests.StressShiftsTravelCostWithoutDisqualifyingWorkers),
             (nameof(GuardrailAndProfilingTests.LocalWorkersWinWithAdequateRoleCoverage), GuardrailAndProfilingTests.LocalWorkersWinWithAdequateRoleCoverage),
             (nameof(GuardrailAndProfilingTests.ProfilerEvictsOldSamplesAndResetsBothCycles), GuardrailAndProfilingTests.ProfilerEvictsOldSamplesAndResetsBothCycles),

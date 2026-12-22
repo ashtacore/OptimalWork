@@ -206,6 +206,16 @@ public static class OptimalWorkBootstrap
         if (drawWorkBox is null || drawWorkBox.ReturnType != typeof(void))
             throw new MissingMethodException("Expected WidgetsWork.DrawWorkBoxFor(float, float, Pawn, WorkTypeDef, bool) returning void.");
 
+        var drawWorkBoxBackground = AccessTools.DeclaredMethod(typeof(WidgetsWork), "DrawWorkBoxBackground",
+            new[] { typeof(Rect), typeof(Pawn), typeof(WorkTypeDef) });
+        if (drawWorkBoxBackground is null || !drawWorkBoxBackground.IsStatic || drawWorkBoxBackground.ReturnType != typeof(void))
+            throw new MissingMethodException("Expected WidgetsWork.DrawWorkBoxBackground(Rect, Pawn, WorkTypeDef) returning void.");
+
+        var workBoxTooltip = AccessTools.DeclaredMethod(typeof(WidgetsWork), nameof(WidgetsWork.TipForPawnWorker),
+            new[] { typeof(Pawn), typeof(WorkTypeDef), typeof(bool) });
+        if (workBoxTooltip is null || !workBoxTooltip.IsStatic || workBoxTooltip.ReturnType != typeof(string))
+            throw new MissingMethodException("Expected WidgetsWork.TipForPawnWorker(Pawn, WorkTypeDef, bool) returning string.");
+
         var drawWorkTab = AccessTools.Method(typeof(MainTabWindow_Work), nameof(MainTabWindow_Work.DoWindowContents),
             new[] { typeof(Rect) });
         if (drawWorkTab is null || drawWorkTab.DeclaringType != typeof(MainTabWindow_Work) ||
@@ -222,6 +232,10 @@ public static class OptimalWorkBootstrap
                 postfix: new HarmonyMethod(typeof(WorkTabOverlayPatch), nameof(WorkTabOverlayPatch.AfterWorkBox)));
             harmony.Patch(drawWorkTab,
                 postfix: new HarmonyMethod(typeof(WorkTabOverlayPatch), nameof(WorkTabOverlayPatch.AfterWorkTab)));
+            harmony.Patch(workBoxTooltip,
+                postfix: new HarmonyMethod(typeof(WorkTabOverlayPatch), nameof(WorkTabOverlayPatch.AfterWorkBoxTooltip)));
+            harmony.Patch(drawWorkBoxBackground,
+                transpiler: new HarmonyMethod(typeof(WorkTabOverlayPatch), nameof(WorkTabOverlayPatch.TranspileWorkBoxBackground)));
         }
         catch
         {
