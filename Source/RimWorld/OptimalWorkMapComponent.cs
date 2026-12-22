@@ -16,7 +16,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
     private CategoryModeOverride modeOverride;
     private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
-    private readonly Dictionary<(int PawnId, string WorkTypeDefName), AppliedPriorityOverride> activeAutoOverrides = new();
+    private readonly ActiveAutoOverrideStore activeAutoOverrides = new();
     private readonly DispatchStatusPanel statusPanel = new();
     private readonly FuelPowerCollector fuelPowerCollector = new();
     private HashSet<int> criticalLoadThingIds = new();
@@ -417,13 +417,14 @@ public sealed class OptimalWorkMapComponent : MapComponent
         var key = (proposal.PawnId, proposal.WorkTypeDefName);
         _baselineChangeTicks[key] = tick;
         if (recordAutoOverride)
-            activeAutoOverrides[key] = new AppliedPriorityOverride(proposal.CurrentPriority, proposal.ProposedPriority, tick);
+            activeAutoOverrides.Record(proposal.PawnId, proposal.WorkTypeDefName,
+                new AppliedPriorityOverride(proposal.CurrentPriority, proposal.ProposedPriority, tick));
         else
-            activeAutoOverrides.Remove(key);
+            activeAutoOverrides.Remove(proposal.PawnId, proposal.WorkTypeDefName);
     }
 
-    internal bool TryGetActiveAutoOverride(int pawnId, string workTypeDefName, out AppliedPriorityOverride activeOverride) =>
-        activeAutoOverrides.TryGetValue((pawnId, workTypeDefName), out activeOverride);
+    internal AppliedPriorityOverride? ResolveActiveAutoOverride(int pawnId, string workTypeDefName, int livePriority) =>
+        activeAutoOverrides.ResolveForLivePriority(pawnId, workTypeDefName, livePriority);
 
     public override void ExposeData()
     {

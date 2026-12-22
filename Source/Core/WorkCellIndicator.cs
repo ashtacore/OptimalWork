@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace OptimalWork.Core;
 
 public enum WorkCellOverrideDirection { None = 0, Raised = 1, Lowered = 2 }
@@ -5,6 +7,30 @@ public enum WorkCellOverrideDirection { None = 0, Raised = 1, Lowered = 2 }
 public enum WorkCellOverrideKind { None = 0, PendingRecommendation = 1, ActiveAutoOverride = 2 }
 
 public readonly record struct AppliedPriorityOverride(int PreviousPriority, int AppliedPriority, int AppliedTick);
+
+internal sealed class ActiveAutoOverrideStore
+{
+    private readonly Dictionary<(int PawnId, string WorkTypeDefName), AppliedPriorityOverride> records = new();
+
+    public void Record(int pawnId, string workTypeDefName, AppliedPriorityOverride applied) =>
+        records[(pawnId, workTypeDefName)] = applied;
+
+    public void Remove(int pawnId, string workTypeDefName) => records.Remove((pawnId, workTypeDefName));
+
+    public void Clear() => records.Clear();
+
+    public AppliedPriorityOverride? ResolveForLivePriority(int pawnId, string workTypeDefName, int livePriority)
+    {
+        var key = (pawnId, workTypeDefName);
+        if (!records.TryGetValue(key, out var applied))
+            return null;
+        if (livePriority == applied.AppliedPriority)
+            return applied;
+
+        records.Remove(key);
+        return null;
+    }
+}
 
 public readonly record struct WorkCellOverrideIndicator(
     WorkCellOverrideDirection Direction,
@@ -32,14 +58,15 @@ public static class WorkCellIndicatorResolver
     public static WorkCellOverrideIndicator Resolve(
         int currentPriority, WorkPriorityProposal? pendingProposal, AppliedPriorityOverride? activeOverride)
     {
-        if (pendingProposal is not null)
+        if (pendingProposal is not null && pendingProposal.CurrentPriority == currentPriority)
         {
             var direction = ResolveDirection(pendingProposal.CurrentPriority, pendingProposal.ProposedPriority);
             if (direction != WorkCellOverrideDirection.None)
                 return new(direction, WorkCellOverrideKind.PendingRecommendation,
                     pendingProposal.CurrentPriority, pendingProposal.ProposedPriority);
         }
-        else if (activeOverride is { } applied && currentPriority == applied.AppliedPriority)
+
+        if (activeOverride is { } applied && currentPriority == applied.AppliedPriority)
         {
             var direction = ResolveDirection(applied.PreviousPriority, applied.AppliedPriority);
             if (direction != WorkCellOverrideDirection.None)
@@ -48,4 +75,21 @@ public static class WorkCellIndicatorResolver
 
         return default;
     }
+
+    public static string? FormatTooltipLine(WorkCellOverrideIndicator indicator)
+    {
+        if (!indicator.HasIndicator)
+            return null;
+
+        var action = indicator.Kind switch
+        {
+            WorkCellOverrideKind.PendingRecommendation => "Pending recommendation",
+            WorkCellOverrideKind.ActiveAutoOverride => "Auto applied",
+            _ => null
+        };
+        return action is null ? null :
+            $"OptimalWork: {action} {FormatPriority(indicator.PreviousPriority)} → {FormatPriority(indicator.TargetPriority)}";
+    }
+
+    private static string FormatPriority(int priority) => priority == 0 ? "Off" : priority.ToString();
 }
