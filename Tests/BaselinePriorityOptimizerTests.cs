@@ -164,6 +164,32 @@ internal static class BaselinePriorityOptimizerTests
             "The only skilled miner should stay on Mining even when they are also the best builder and Construction has more work.");
     }
 
+    public static void LockedCookDoesNotInflateMiningScarcityPool()
+    {
+        var pawnA = Pawn(1, (Mining, Aptitude(12, 3)), (Construction, Aptitude(12, 3)));
+        var pawnB = Pawn(2, (Mining, Aptitude(2, 3)), (Construction, Aptitude(10, 3)));
+        var pawnC = Pawn(3, (Mining, Aptitude(10, 3)), (Cooking, Aptitude(10, 1)));
+        var locks = new PriorityLockStore();
+        locks.SetCellLock(3, Cooking, true);
+        var construction = Demand(Construction, pressure: 5);
+        var mining = Demand(Mining, pressure: 2);
+        var cooking = Demand(Cooking);
+
+        var proposals = Evaluate([pawnA, pawnB, pawnC], [construction, mining, cooking], locks);
+        var primaries = proposals.Where(p => p.ProposedPriority == 1).ToArray();
+
+        Require(primaries.Length == 2 &&
+            primaries.Any(p => p is { PawnId: 1, WorkTypeDefName: Mining }) &&
+            primaries.Any(p => p is { PawnId: 2, WorkTypeDefName: Construction }) &&
+            proposals.All(p => p is not { PawnId: 3, WorkTypeDefName: Cooking }),
+            "Pawn C should keep locked Cooking while pawn A mines and pawn B builds.");
+
+        var shortStaffed = Evaluate([pawnA, pawnC], [construction, mining with { BacklogPressure = 6 }, cooking], locks);
+        Require(shortStaffed.Any(p => p is { PawnId: 1, WorkTypeDefName: Mining, ProposedPriority: 1 }) &&
+            shortStaffed.All(p => p.WorkTypeDefName != Construction || p.ProposedPriority > 1),
+            "With one movable worker for both jobs, the larger Mining backlog should win the scarcity tie.");
+    }
+
     public static void UncoveredSecondaryFollowsLiveWorkTabOrder()
     {
         const string specialty = "ModSpecialty";
@@ -199,6 +225,23 @@ internal static class BaselinePriorityOptimizerTests
             primaries.Any(p => p is { PawnId: 2, WorkTypeDefName: Construction }) &&
             primaries.Any(p => p is { PawnId: 1, WorkTypeDefName: Cooking }),
             "Moving Mining to pawn C should free pawn A to cook while pawn B keeps Construction.");
+    }
+
+    public static void CompetitiveAugmentingPathKeepsTheSkilledMiner()
+    {
+        var pawnA = Pawn(1, (Mining, Aptitude(12, 3)), (Construction, Aptitude(12, 3)));
+        var pawnB = Pawn(2, (Mining, Aptitude(2, 3)), (Cooking, Aptitude(10, 3)));
+        var pawnC = Pawn(3, (Cooking, Aptitude(12, 3)), (Construction, Aptitude(10, 3)));
+
+        var proposals = Evaluate([pawnA, pawnB, pawnC],
+            [Demand(Mining, pressure: 5), Demand(Cooking, pressure: 4), Demand(Construction, pressure: 2)]);
+        var primaries = proposals.Where(p => p.ProposedPriority == 1).ToArray();
+
+        Require(primaries.Length == 3 &&
+            primaries.Any(p => p is { PawnId: 1, WorkTypeDefName: Mining }) &&
+            primaries.Any(p => p is { PawnId: 2, WorkTypeDefName: Cooking }) &&
+            primaries.Any(p => p is { PawnId: 3, WorkTypeDefName: Construction }),
+            "Moving Cooking to pawn B should free pawn C for Construction and keep pawn A on Mining.");
     }
 
     public static void MultipleLockedPrioritiesStaffOnlyOneDedicatedBacklog()

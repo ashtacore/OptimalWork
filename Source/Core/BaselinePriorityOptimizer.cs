@@ -170,25 +170,30 @@ public static class BaselinePriorityOptimizer
 
         foreach (var plan in backlogs)
         {
-            // A full priority step below the strongest available aptitude defines the competitive pool.
-            double strongest = plan.Candidates.Count == 0 ? plan.BestScore :
-                Math.Max(plan.BestScore, plan.Candidates[0].Score);
-            plan.Scarcity = plan.PrimaryCount + plan.Candidates.Count(candidate =>
-                candidate.Score >= strongest - PointsPerPriority);
             plan.PrimaryCandidates = plan.Candidates
-                .Where(candidate => candidate.CurrentPriority <= 1 ||
-                    (candidate.CurrentPriority - 1.5) * PointsPerPriority > config.HysteresisMargin)
+                .Where(candidate => !primaryByPawn.ContainsKey(candidate.Pawn.PawnId) &&
+                    (candidate.CurrentPriority <= 1 ||
+                     (candidate.CurrentPriority - 1.5) * PointsPerPriority > config.HysteresisMargin))
                 .OrderByDescending(candidate => candidate.Score)
                 .ThenBy(candidate => opportunityScores[candidate.Pawn.PawnId] - candidate.Score)
                 .ThenBy(candidate => candidate.CurrentPriority == 0 ? int.MaxValue : candidate.CurrentPriority)
                 .ThenBy(candidate => candidate.Pawn.PawnId)
                 .ToArray();
+
+            // Measure scarcity from movable workers. Fixed coverage is counted separately.
+            if (plan.PrimaryCandidates.Length > 0)
+            {
+                plan.CompetitiveThreshold = plan.PrimaryCandidates[0].Score - PointsPerPriority;
+                plan.Scarcity = plan.PrimaryCandidates.Count(candidate => candidate.Score >= plan.CompetitiveThreshold);
+            }
         }
 
         // Seed scarce work first, preserving any fixed priority-1 coverage.
         foreach (var plan in backlogs.Where(plan => plan.PrimaryCount == 0).OrderBy(plan => plan.Scarcity))
         {
-            if ((FindPrimary(plan, additional: false) ?? FindAugmentingSeed(plan)) is { } candidate)
+            if ((FindPrimary(plan, additional: false) ??
+                 FindAugmentingSeed(plan, competitiveOnly: true) ??
+                 FindAugmentingSeed(plan, competitiveOnly: false)) is { } candidate)
                 Assign(plan, candidate);
         }
 
@@ -212,7 +217,7 @@ public static class BaselinePriorityOptimizer
             Assign(next, worker);
         }
 
-        Candidate? FindAugmentingSeed(WorkPlan uncovered)
+        Candidate? FindAugmentingSeed(WorkPlan uncovered, bool competitiveOnly)
         {
             var pending = new Queue<WorkPlan>();
             var parents = new Dictionary<WorkPlan, (WorkPlan Plan, Candidate Candidate)>();
@@ -223,6 +228,9 @@ public static class BaselinePriorityOptimizer
             {
                 foreach (var candidate in plan.PrimaryCandidates)
                 {
+                    if (competitiveOnly && candidate.Score < plan.CompetitiveThreshold)
+                        break;
+
                     if (primaryByPawn.TryGetValue(candidate.Pawn.PawnId, out var occupied))
                     {
                         if (occupied.AssignedPrimaries > 0 && parents.TryAdd(occupied, (plan, candidate)))
@@ -249,6 +257,9 @@ public static class BaselinePriorityOptimizer
         {
             foreach (var candidate in plan.PrimaryCandidates)
             {
+                if (!additional && candidate.Score < plan.CompetitiveThreshold)
+                    break;
+
                 if (primaryByPawn.ContainsKey(candidate.Pawn.PawnId))
                     continue;
 
@@ -310,6 +321,7 @@ public static class BaselinePriorityOptimizer
         public int EnabledCount { get; set; }
         public int FixedCoverage { get; set; }
         public double BestScore { get; set; }
+        public double CompetitiveThreshold { get; set; }
         public int Scarcity { get; set; }
         public int PrimaryCount { get; set; }
         public int AssignedPrimaries { get; set; }
