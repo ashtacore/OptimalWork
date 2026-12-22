@@ -9,6 +9,8 @@ namespace OptimalWork.RimWorld;
 
 internal static class WorkDispatchHook
 {
+    private static readonly JobGiver_GetFood MealJobGiver = new();
+
     internal static bool Prefix(JobGiver_Work __instance, Pawn pawn, ref ThinkResult __result)
     {
         // Think-tree override checks can run while a job is active. Only claim idle job selection.
@@ -32,7 +34,7 @@ internal static class WorkDispatchHook
 
         if (!claim.CanExecute(component.EffectivePolicy) ||
             (order.Category != AutomationCategory.MedicalTriage &&
-             !WorkerGuardrailScorer.CanAssignNonMedicalWork(WorkerGuardrailSampler.SampleWorkerNeeds(pawn))))
+             WorkerGuardrailSampler.IsSleepingLowRest(pawn)))
         {
             component.Claims.ReleaseClaim(order.OrderId, false, tick);
             return true;
@@ -41,13 +43,30 @@ internal static class WorkDispatchHook
         if (order.Category != AutomationCategory.MedicalTriage)
         {
             double foodLevel = WorkerGuardrailSampler.SampleFoodLevel(pawn);
-            // Probe only while the claim can still defer and the pawn needs a meal.
-            if (WorkerGuardrailScorer.ShouldDeferForEatingFirst(order.Category, foodLevel,
-                    hasEdibleFoodAvailable: true, isCurrentlyEating: false, claim.EatWaitStartedTick, tick) &&
-                WorkerGuardrailSampler.HasEdibleFoodAvailable(pawn, map))
+            if (claim.EatWaitStartedTick.HasValue)
             {
-                component.Claims.MarkEatingDeferral(claim, tick);
-                return true;
+                component.Claims.RevalidateEatingHold(claim, tick, pawnStillValid: true,
+                    isCurrentlyEatingSameJob: false, foodLevel);
+                if (component.Claims.GetReadyClaimForPawn(order.PawnId, __instance.emergency, tick) != claim)
+                    return true;
+            }
+
+            // Invoke the vanilla builder directly, bypassing the think tree's 30% priority gate.
+            if (WorkerGuardrailScorer.ShouldDeferForEatingFirst(order.Category, foodLevel,
+                    hasEdibleFoodAvailable: true, isCurrentlyEating: false, claim.EatWaitStartedTick, tick))
+            {
+                var mealJob = MealJobGiver.TryIssueJobPackage(pawn, default).Job;
+                if (mealJob is not null &&
+                    WorkerGuardrailScorer.GetDispatchStep(order.Category, foodLevel, mealJob.def == JobDefOf.Ingest,
+                        claim.EatWaitStartedTick, tick) == WorkerDispatchStep.EatFirst)
+                {
+                    component.Claims.MarkEatingDeferral(claim, tick, mealJob.loadID);
+                    __result = new ThinkResult(mealJob, __instance);
+                    return false;
+                }
+
+                if (mealJob is not null)
+                    JobMaker.ReturnToPool(mealJob);
             }
             component.Claims.ClearEatingDeferral(claim);
         }
@@ -60,10 +79,32 @@ internal static class WorkDispatchHook
         }
 
         __result = new ThinkResult(job, __instance, job.workGiverDef.tagToGive);
-        component.Claims.MarkDispatched(order.OrderId, job.loadID, tick);
+        RecordDispatch(pawn, component, claim, job, tick);
+        return false;
+    }
+
+    internal static bool TryStartRescue(Pawn pawn, OptimalWorkMapComponent component, ActiveDispatchClaim claim,
+        WorkGiver_Scanner scanner, int tick)
+    {
+        if (scanner is not WorkGiver_RescueDowned ||
+            TryGetDispatchJob(pawn, component, claim.Order, scanner) is not { } job)
+            return false;
+
+        int jobId = job.loadID;
+        pawn.jobs.StartJob(job, JobCondition.InterruptForced, tag: scanner.def.tagToGive);
+        if (pawn.CurJob?.loadID != jobId)
+            return false;
+
+        RecordDispatch(pawn, component, claim, job, tick);
+        return true;
+    }
+
+    private static void RecordDispatch(Pawn pawn, OptimalWorkMapComponent component, ActiveDispatchClaim claim,
+        Job job, int tick)
+    {
+        component.Claims.MarkDispatched(claim.Order.OrderId, job.loadID, tick);
         if (job.def == JobDefOf.Rescue && job.targetA.Thing is Pawn patient)
             component.TrackRescuePatient(patient, pawn);
-        return false;
     }
 
     internal static bool CanSelectWork(Pawn pawn) =>

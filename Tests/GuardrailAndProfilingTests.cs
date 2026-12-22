@@ -14,9 +14,9 @@ internal static class GuardrailAndProfilingTests
 
     internal static void NonMedicalPlannersProtectSleepAndPreferRecoveringWorkers()
     {
-        WorkerNeedState deepSleep = new(RestLevel: 0.49, IsAsleep: true, MoodMargin: 0.6, MoodRate: 0.1);
-        WorkerNeedState exhausted = new(RestLevel: 0.24, MoodMargin: 0.55, MoodRate: -0.1);
-        WorkerNeedState recovering = new(RestLevel: 0.75, IsAsleep: true, MoodMargin: -0.05, MoodRate: 0.1);
+        WorkerNeedState deepSleep = new(RestLevel: 0.49, IsAsleep: true, MoodRate: 0.1);
+        WorkerNeedState exhausted = new(RestLevel: 0.24, MoodRate: -0.1);
+        WorkerNeedState recovering = new(RestLevel: 0.75, IsAsleep: true, MoodRate: 0.1);
         var needs = new[] { deepSleep, exhausted, recovering };
         var cooks = needs.Select((state, index) => new FoodWorkerSnapshot(index + 1, $"Cook {index}",
             index * 10, 0, true, false, false, false, Needs: state)).ToArray();
@@ -52,7 +52,7 @@ internal static class GuardrailAndProfilingTests
     internal static void WorkerNeedsChangeTravelCostOnRoutineTasks()
     {
         long Cost(WorkerNeedState needs) => WorkerGuardrailScorer.ComputeEffectiveTravelCost(10, MoodRiskLevel.Stable, needs, default);
-        Require(Cost(default) == 10 && Cost(new(RestLevel: 0, FoodLevel: 0, MoodMargin: 0)) == 280,
+        Require(Cost(default) == 10 && Cost(new(RestLevel: 0, FoodLevel: 0)) == 280,
             "Omitted needs should preserve travel cost while genuinely depleted needs should penalize routine assignments.");
         Require(Cost(new(RestLevel: 0.39, MoodRate: -0.1)) == 150 &&
                 Cost(new(RestLevel: 0.39, MoodRate: 0.1)) == 90 &&
@@ -77,42 +77,138 @@ internal static class GuardrailAndProfilingTests
             "A sleeping low-rest doctor should cover lethal bleeding when a rested doctor cannot arrive in time.");
     }
 
-    internal static void EatingDeferralHoldsClaimUntilFedOrTimedOut()
+    internal static void HungryClaimantEatsBeforeDispatchingHeldWork()
+    {
+        var claims = new DispatchClaimCoordinator();
+        var order = MealTestOrder();
+        Require(claims.TryCreateClaim(order, true, 100), "The cook should claim the stove.");
+        var claim = claims.GetActiveClaims().Single();
+
+        Require(WorkerGuardrailScorer.GetDispatchStep(order.Category, 0.34, true, null, 110) ==
+                WorkerDispatchStep.EatFirst &&
+            WorkerGuardrailScorer.GetDispatchStep(order.Category, 0.34, false, null, 110) ==
+                WorkerDispatchStep.Work &&
+            WorkerGuardrailScorer.GetDispatchStep(AutomationCategory.MedicalTriage, 0.34, true, null, 110) ==
+                WorkerDispatchStep.Work,
+            "At 34% the first job should be a meal if available, while medical dispatch and missing meals proceed to work.");
+
+        claims.MarkEatingDeferral(claim, 110, 456);
+        claims.RevalidateEatingHold(claim, 230, true, false, 0.35f);
+        Require(claim.EatingJobId is null && claim.EatWaitStartedTick is null &&
+            WorkerGuardrailScorer.GetDispatchStep(order.Category, 0.35f, true, claim.EatWaitStartedTick, 230) ==
+                WorkerDispatchStep.Work &&
+            claims.GetReadyClaimForPawn(order.PawnId, false, 230) == claim &&
+            claims.MarkDispatched(order.OrderId, 457, 230),
+            "At the game's 35% food level the urgent pass clears the meal hold and the cook can take the same order.");
+    }
+
+    internal static void InterruptedOrTimedOutMealsReleaseTheTarget()
     {
         const int start = 110;
+        const int mealJobId = 456;
         int timeout = start + WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks;
-        var claims = new DispatchClaimCoordinator();
-        DispatchOrder order = new("cook", AutomationCategory.FoodAndRecovery, DispatchUrgency.Critical, 1, "Cook",
-            "CookMeals", new(DispatchTargetKind.Thing, 101, 0, 0), "Stove", "Low food", false, 100, 120);
+        var order = MealTestOrder() with { ExpiresTick = timeout + 100 };
+        var target = order.Target with { CellX = 10, CellZ = 20 };
+        var backup = order with { OrderId = "backup", PawnId = 2 };
 
-        Require(claims.TryCreateClaim(order, true, 100), "A cook should be able to claim a stove.");
-        var claim = claims.GetActiveClaims().Single();
-        bool Defers(double food, bool available, bool eating, int tick, AutomationCategory? category = null) =>
-            WorkerGuardrailScorer.ShouldDeferForEatingFirst(category ?? order.Category, food, available, eating,
-                claim.EatWaitStartedTick, tick);
-        Require(Defers(0.34, true, false, start) && !Defers(0.34, false, false, start),
-            "A hungry worker should wait only if food can be obtained or a meal has already started.");
-        claims.MarkEatingDeferral(claim, start);
-        Require(Defers(0.34, false, true, timeout - 1) &&
-            !claims.TryCreateClaim(order with { OrderId = "backup", PawnId = 2, ExpiresTick = timeout }, true, 125),
-            "Eating should retain the exclusive claim beyond its original expiry.");
-        Require(!Defers(0.35, true, true, 200) && !Defers(0.1, true, true, start, AutomationCategory.MedicalTriage),
-            "A fed worker and a medical responder should have no eating delay.");
-        Require(claims.MarkDispatched(order.OrderId, 123, 200) && claim.EatWaitStartedTick is null,
-            "The original worker should be able to dispatch immediately once fed.");
+        CheckRelease(validPawn: true, sameMeal: false, foodLevel: 0.34, releaseTick: 230);
+        CheckRelease(validPawn: false, sameMeal: true, foodLevel: 0.60, releaseTick: 230);
+        CheckRelease(validPawn: true, sameMeal: true, foodLevel: 0.34, releaseTick: timeout);
 
-        claims.Clear();
-        Require(claims.TryCreateClaim(order, true, 100), "The timeout scenario should start with a fresh claim.");
-        claim = claims.GetActiveClaims().Single();
-        claims.MarkEatingDeferral(claim, start);
-        int expires = claim.Order.ExpiresTick;
-        claims.MarkEatingDeferral(claim, timeout - 1);
-        Require(!Defers(0.34, true, false, timeout) && claim.Order.ExpiresTick == expires &&
-            claims.GetReadyClaimForPawn(1, false, timeout) == claim,
-            "Repeated eating checks should never restart the wait or keep a hungry pawn from dispatching after timeout.");
-        Require(claims.TryCreateClaim(order with { OrderId = "backup", PawnId = 2, ExpiresTick = expires + 100 }, true, expires),
-            "An unconsumed claim should expire and free the target for another worker.");
+        void CheckRelease(bool validPawn, bool sameMeal, double foodLevel, int releaseTick)
+        {
+            var claims = new DispatchClaimCoordinator();
+            Require(claims.TryCreateClaim(order, true, 100), "The cook should claim the stove.");
+            var claim = claims.GetActiveClaims().Single();
+            claims.MarkEatingDeferral(claim, start, mealJobId);
+            claims.MarkEatingDeferral(claim, releaseTick - 1, mealJobId + 1);
+            claims.RevalidateEatingHold(claim, releaseTick - 1, true, true, 0.34);
+            Require(claim.EatingJobId == mealJobId &&
+                claims.IsTargetHeldByAnotherPawnForMeal(2, target, releaseTick - 1) &&
+                !claims.IsTargetHeldByAnotherPawnForMeal(1, target, releaseTick - 1) &&
+                !claims.TryCreateClaim(backup, true, releaseTick - 1),
+                "A second pawn polling the same thing is blocked while the original meal is running.");
+
+            Require(!claims.IsTargetHeldByAnotherPawnForMeal(2, target, timeout),
+                "Vanilla polling must see the deadline even before the next urgent cleanup.");
+            claims.RevalidateEatingHold(claim, releaseTick, validPawn, sameMeal, foodLevel);
+            Require(!claims.IsTargetHeldByAnotherPawnForMeal(2, target, releaseTick) &&
+                claims.GetReadyClaimForPawn(1, false, releaseTick) is null &&
+                claims.TryCreateClaim(backup, true, releaseTick),
+                "The urgent pass frees the target immediately after an interrupted or timed-out meal.");
+        }
     }
+
+    internal static void SleepingRescuerStartsOrdinaryRescueDirectly()
+    {
+        var rescue = MealTestOrder() with { Category = AutomationCategory.MedicalTriage,
+            Urgency = DispatchUrgency.LifeOrDeath, WorkGiverDefName = "DoctorRescue" };
+        var tend = rescue with { WorkGiverDefName = "DoctorTendEmergency", AllowEmergencyPass = true };
+        Require(EmergencyInterruptPolicy.ShouldStartRescueDirectly(rescue, true, true, true) &&
+            !EmergencyInterruptPolicy.ShouldStartRescueDirectly(tend, false, true, true) &&
+            !EmergencyInterruptPolicy.ShouldStartRescueDirectly(tend with { AllowEmergencyPass = false }, false, true, true) &&
+            !EmergencyInterruptPolicy.ShouldStartRescueDirectly(rescue, true, false, true) &&
+            !EmergencyInterruptPolicy.ShouldStartRescueDirectly(rescue, true, true, false),
+            "Only an approved wake-up for ordinary rescue bypasses the sleep schedule and starts the job directly.");
+    }
+
+    internal static void PendingAssignmentsSurviveMoodFlipsAndYieldToBetterWorkers()
+    {
+        FoodTargetSnapshot stove = new(101, "Stove", 0, 0, FoodActionKind.CookMeal, 0, false, false);
+        ExposedItemSnapshot stock = new(102, "Exposed stock", 0, 0, 60, 0, 2, false, true, true, false);
+        var supply = HungryColony with { RawCookableNutrition = 2 };
+        var fuel = FuelForecast(20, 0);
+        PendingWorkerPreference incumbent = PendingWorkerPreference.None;
+        WorkerNeedState improving = new(RestLevel: 0.36, MoodRate: 0.1);
+        WorkerNeedState declining = improving with { MoodRate = -0.1 };
+        WorkerNeedState rested = new(RestLevel: 0.85);
+
+        Check(improving, declining, 1);
+        incumbent = PendingWorkerPreference.Incumbent;
+        Check(declining, improving, 1);
+        Check(improving, declining, 1);
+        Check(declining, improving, 1);
+        Check(declining, rested, 2);
+
+        var claims = new DispatchClaimCoordinator();
+        var order = MealTestOrder();
+        Require(claims.TryCreateClaim(order, false, 100) && claims.AcceptClaim(order.OrderId, 105),
+            "The player should be able to accept the proposed cooking assignment.");
+        var accepted = claims.GetActiveClaims().Single();
+        DispatchClaimCoordinator.RefreshPendingOrder(accepted, order with
+            { OrderId = "cooking-replan", CreatedTick = 110, ExpiresTick = 130 });
+        Require(claims.GetReadyClaimForPawn(order.PawnId, false, order.ExpiresTick) == accepted &&
+            claims.GetReadyClaimForPawn(order.PawnId, false, 130) is null,
+            "Revalidating the same cooking assignment should preserve acceptance through the renewed window.");
+
+        incumbent = accepted.WorkerPreference;
+        Check(declining, rested, 1);
+        Check(declining with { IsAsleep = true }, rested, 2);
+
+        void Check(WorkerNeedState first, WorkerNeedState second, int expected)
+        {
+            var cooks = new[] { new FoodWorkerSnapshot(1, "First", 20, 0, true, false, false, false, Needs: first),
+                new FoodWorkerSnapshot(2, "Second", 0, 0, true, false, false, false, Needs: second) };
+            var refuelers = new[] { new FuelWorkerSnapshot(1, "First", 20, 0, true, false, false, Needs: first),
+                new FuelWorkerSnapshot(2, "Second", 0, 0, true, false, false, Needs: second) };
+            var haulers = new[] { new CrisisWorkerSnapshot(1, "First", 20, 0, true, false, false, Needs: first),
+                new CrisisWorkerSnapshot(2, "Second", 0, 0, true, false, false, Needs: second) };
+
+            Require(FoodSupplyChainPlanner.Plan(supply, [stove], cooks, false, false, 24, null,
+                    (_, pawn, _) => Preference(pawn)).Actions.Single().WorkerPawnId == expected &&
+                FuelSupplyChainPlanner.Plan(fuel, [], [], refuelers, false, 0, null, null, null, null,
+                    workerPreference: (_, pawn, _, _, _, _) => Preference(pawn)).Actions.Single().WorkerPawnId == expected &&
+                RecoveryCrisisPlanner.Plan([stock], [], haulers, false,
+                    workerPreference: (_, pawn, _) => Preference(pawn)).Actions.Single().WorkerPawnId == expected,
+                $"Cooking, refueling and recovery should assign worker {expected} with preference {incumbent}.");
+        }
+
+        PendingWorkerPreference Preference(int pawn) => pawn == 1 ? incumbent : PendingWorkerPreference.None;
+    }
+
+    private static DispatchOrder MealTestOrder() =>
+        new("cook", AutomationCategory.FoodAndRecovery, DispatchUrgency.Critical, 1, "Cook",
+            "CookMeals", new(DispatchTargetKind.Thing, 101, 0, 0), "Stove", "Low food", false, 100, 120);
 
     internal static void StressShiftsTravelCostWithoutDisqualifyingWorkers()
     {

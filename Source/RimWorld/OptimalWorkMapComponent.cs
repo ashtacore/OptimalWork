@@ -336,13 +336,29 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 continue;
             }
 
+            if (!claim.Dispatched && order.Category != AutomationCategory.MedicalTriage &&
+                (!WorkDispatchHook.CanSelectWork(pawn) || WorkerGuardrailSampler.IsSleepingLowRest(pawn)))
+            {
+                Claims.ReleaseClaim(order.OrderId, false, tick);
+                continue;
+            }
+
+            if (claim.EatWaitStartedTick.HasValue)
+            {
+                Claims.RevalidateEatingHold(claim, tick, WorkDispatchHook.CanSelectWork(pawn),
+                    pawn.CurJob is { } meal && meal.def == JobDefOf.Ingest && meal.loadID == claim.EatingJobId,
+                    WorkerGuardrailSampler.SampleFoodLevel(pawn));
+                continue;
+            }
+
             // Vanilla's food giver can win before the normal work giver is evaluated.
-            if (!claim.Dispatched && claim.CanExecute(policy) && pawn.CurJobDef == JobDefOf.Ingest &&
+            if (!claim.Dispatched && claim.CanExecute(policy) && pawn.CurJob is { } ingest &&
+                ingest.def == JobDefOf.Ingest &&
                 WorkerGuardrailScorer.ShouldDeferForEatingFirst(order.Category,
                     WorkerGuardrailSampler.SampleFoodLevel(pawn), hasEdibleFoodAvailable: false,
                     isCurrentlyEating: true, claim.EatWaitStartedTick, tick))
             {
-                Claims.MarkEatingDeferral(claim, tick);
+                Claims.MarkEatingDeferral(claim, tick, ingest.loadID);
             }
 
             if (!claim.Accepted || claim.Dispatched ||
@@ -370,6 +386,14 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 !MedicalTriageCollector.HasMedicalStaffingCapacity(map, order.PawnId))
             {
                 Claims.ReleaseClaim(order.OrderId, false, tick);
+                continue;
+            }
+
+            if (EmergencyInterruptPolicy.ShouldStartRescueDirectly(order, scanner is WorkGiver_RescueDowned,
+                    !pawn.Awake(), interruptApproved: true))
+            {
+                if (WorkDispatchHook.TryStartRescue(pawn, this, claim, scanner, tick))
+                    Claims.RecordInterrupt(order.PawnId, tick);
                 continue;
             }
 

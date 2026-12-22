@@ -52,12 +52,17 @@ public sealed class DispatchClaimCoordinator
             claim.Order.FuelDefName != replacement.FuelDefName || claim.Order.FuelBillLoadId != replacement.FuelBillLoadId)
             return false;
 
-        claim.Order = replacement with
-        {
-            OrderId = claim.Order.OrderId, CreatedTick = claim.Order.CreatedTick, ExpiresTick = claim.Order.ExpiresTick
-        };
+        RefreshPendingOrder(claim, replacement);
         return true;
     }
+
+    // Call only after a planner has revalidated the same pending assignment.
+    internal static void RefreshPendingOrder(ActiveDispatchClaim claim, DispatchOrder replacement) =>
+        claim.Order = replacement with
+        {
+            OrderId = claim.Order.OrderId,
+            CreatedTick = claim.Order.CreatedTick
+        };
 
     public bool AcceptClaim(string orderId, int currentTick)
     {
@@ -80,7 +85,7 @@ public sealed class DispatchClaimCoordinator
         return true;
     }
 
-    public void MarkEatingDeferral(ActiveDispatchClaim claim, int currentTick)
+    public void MarkEatingDeferral(ActiveDispatchClaim claim, int currentTick, int mealJobId)
     {
         if (claim.EatWaitStartedTick.HasValue || !claim.Accepted || claim.Dispatched ||
             claim.Order.Category == AutomationCategory.MedicalTriage ||
@@ -88,14 +93,35 @@ public sealed class DispatchClaimCoordinator
             return;
 
         claim.EatWaitStartedTick = currentTick;
-        // Give work selection one urgent interval to consume the claim if the meal times out.
-        long expires = (long)currentTick + WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks +
-            TickBudgetProfiler.UrgentIntervalTicks;
-        if (expires > claim.Order.ExpiresTick)
-            claim.Order = claim.Order with { ExpiresTick = (int)Math.Min(expires, int.MaxValue) };
+        claim.EatingJobId = mealJobId;
+        long deadline = (long)currentTick + WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks;
+        if (deadline > claim.Order.ExpiresTick)
+            claim.Order = claim.Order with { ExpiresTick = (int)Math.Min(deadline, int.MaxValue) };
     }
 
-    public void ClearEatingDeferral(ActiveDispatchClaim claim) => claim.EatWaitStartedTick = null;
+    public void ClearEatingDeferral(ActiveDispatchClaim claim)
+    {
+        claim.EatWaitStartedTick = null;
+        claim.EatingJobId = null;
+    }
+
+    public void RevalidateEatingHold(ActiveDispatchClaim claim, int currentTick, bool pawnStillValid,
+        bool isCurrentlyEatingSameJob, double foodLevel)
+    {
+        if (claim.EatWaitStartedTick is not int started ||
+            !claims.TryGetValue(claim.Order.OrderId, out var current) || !ReferenceEquals(current, claim))
+            return;
+
+        if (!pawnStillValid || (long)currentTick - started >= WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks ||
+            (!isCurrentlyEatingSameJob && WorkerGuardrailScorer.NeedsFoodBeforeWork(foodLevel)))
+            Remove(claim);
+        else if (!isCurrentlyEatingSameJob)
+            ClearEatingDeferral(claim);
+    }
+
+    public bool IsTargetHeldByAnotherPawnForMeal(int pollingPawnId, DispatchTargetKey target, int currentTick) =>
+        byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
+        claim.Order.PawnId != pollingPawnId && claim.HasEatingDeferral(currentTick);
 
     public bool ReleaseClaim(string orderId, bool snoozeTarget, int currentTick, int snoozeTicks = 2500)
     {
@@ -119,7 +145,8 @@ public sealed class DispatchClaimCoordinator
     {
         // Dictionary removals do not invalidate its enumerator on the supported runtime.
         foreach (var claim in claims.Values)
-            if (claim.Order.ExpiresTick <= currentTick && !TracksActiveSupplyJob(claim))
+            if ((claim.Order.ExpiresTick <= currentTick && !TracksActiveSupplyJob(claim)) ||
+                (claim.EatWaitStartedTick.HasValue && !claim.HasEatingDeferral(currentTick)))
                 Remove(claim);
 
         foreach (var (target, until) in snoozedUntil)
@@ -129,7 +156,7 @@ public sealed class DispatchClaimCoordinator
 
     public ActiveDispatchClaim? GetReadyClaimForPawn(int pawnId, bool isEmergencyPass, int currentTick) =>
         byPawn.TryGetValue(pawnId, out var claim) && claim.Accepted && !claim.Dispatched &&
-        claim.Order.ExpiresTick > currentTick && claim.Order.AllowEmergencyPass == isEmergencyPass
+        IsPendingLive(claim, currentTick) && claim.Order.AllowEmergencyPass == isEmergencyPass
             ? claim
             : null;
 
@@ -153,11 +180,11 @@ public sealed class DispatchClaimCoordinator
 
     public bool HasActiveClaim(DispatchTargetKey target, AutomationCategory category, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) && claim.Order.Category == category &&
-        (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim));
+        (IsPendingLive(claim, currentTick) || TracksActiveSupplyJob(claim));
 
     public bool HasAcceptedBillClaim(int pawnId, DispatchTargetKey target, string billLoadId, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) && claim.Accepted &&
-        claim.Order.PawnId == pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim)) &&
+        claim.Order.PawnId == pawnId && (IsPendingLive(claim, currentTick) || TracksActiveSupplyJob(claim)) &&
         (claim.Order.Category switch
         {
             AutomationCategory.FoodAndRecovery => claim.Order.FoodBillLoadId is { } foodBillId && foodBillId == billLoadId,
@@ -167,7 +194,7 @@ public sealed class DispatchClaimCoordinator
 
     public bool IsTargetClaimedByOther(DispatchTargetKey target, int pawnId, int currentTick) =>
         byTarget.TryGetValue(TargetIdentity(target), out var claim) &&
-        claim.Order.PawnId != pawnId && (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim));
+        claim.Order.PawnId != pawnId && (IsPendingLive(claim, currentTick) || TracksActiveSupplyJob(claim));
 
     // The map component releases supply claims once their matching live job ends.
     private static bool TracksActiveSupplyJob(ActiveDispatchClaim claim) =>
@@ -194,10 +221,14 @@ public sealed class DispatchClaimCoordinator
     }
 
     private bool TryGetLiveClaim(string orderId, int currentTick, [NotNullWhen(true)] out ActiveDispatchClaim? claim) =>
-        claims.TryGetValue(orderId, out claim) && claim.Order.ExpiresTick > currentTick;
+        claims.TryGetValue(orderId, out claim) && IsPendingLive(claim, currentTick);
+
+    private static bool IsPendingLive(ActiveDispatchClaim claim, int tick) =>
+        claim.Order.ExpiresTick > tick && (!claim.EatWaitStartedTick.HasValue || claim.HasEatingDeferral(tick));
 
     private void Remove(ActiveDispatchClaim claim)
     {
+        ClearEatingDeferral(claim);
         claims.Remove(claim.Order.OrderId);
         byPawn.Remove(claim.Order.PawnId);
         byTarget.Remove(TargetIdentity(claim.Order.Target));
@@ -219,6 +250,11 @@ public static class EmergencyInterruptPolicy
 
     public static bool CanInterrupt(InterruptEvaluationInput input, bool replacementReady) =>
         replacementReady && CanConsiderInterrupt(input);
+
+    public static bool ShouldStartRescueDirectly(
+        DispatchOrder order, bool isRescue, bool isAsleep, bool interruptApproved) =>
+        interruptApproved && isRescue && isAsleep && order.Category == AutomationCategory.MedicalTriage &&
+        order.Urgency == DispatchUrgency.LifeOrDeath && !order.AllowEmergencyPass;
 
     internal static bool CanConsiderInterrupt(InterruptEvaluationInput input) =>
         input.InterruptsEnabled && input.OrderUrgency >= DispatchUrgency.Critical &&

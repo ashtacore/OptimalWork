@@ -21,7 +21,8 @@ public static class RecoveryCrisisPlanner
 
     public static RecoveryCrisisPlan Plan(IReadOnlyList<ExposedItemSnapshot> items, IReadOnlyList<CrisisPlantSnapshot> plants,
         IReadOnlyList<CrisisWorkerSnapshot> workers, bool coldSnapOrToxicFalloutActive,
-        Func<CrisisActionKind, int, int, bool>? canAssign = null, int maxActions = 8)
+        Func<CrisisActionKind, int, int, bool>? canAssign = null, int maxActions = 8,
+        Func<CrisisActionKind, int, int, PendingWorkerPreference>? workerPreference = null)
     {
         var actions = new List<CrisisAction>();
         var alerts = new List<ColonyBlockerAlert>();
@@ -71,9 +72,15 @@ public static class RecoveryCrisisPlanner
 
             foreach (var worker in workers.Where(w => !usedPawns.Contains(w.PawnId) && CanPerform(w, kind) &&
                              WorkerGuardrailScorer.CanAssignNonMedicalWork(w.Needs))
-                         .OrderBy(w => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
-                             WorkerGuardrailScorer.ManhattanDistance(w.CellX, w.CellZ, x, z), w.MoodRisk, w.Needs, stress))
-                         .ThenBy(w => w.PawnId))
+                         .Select(w => (Worker: w, Preference: workerPreference?.Invoke(kind, w.PawnId, id) ??
+                             PendingWorkerPreference.None))
+                         .OrderByDescending(entry => entry.Preference == PendingWorkerPreference.Accepted)
+                         .ThenBy(entry => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
+                             WorkerGuardrailScorer.ManhattanDistance(entry.Worker.CellX, entry.Worker.CellZ, x, z),
+                             entry.Worker.MoodRisk, entry.Worker.Needs, stress,
+                             entry.Preference != PendingWorkerPreference.None))
+                         .ThenBy(entry => entry.Worker.PawnId)
+                         .Select(entry => entry.Worker))
             {
                 if (canAssign?.Invoke(kind, worker.PawnId, id) == false)
                     continue;

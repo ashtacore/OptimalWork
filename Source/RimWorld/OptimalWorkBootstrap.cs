@@ -100,6 +100,18 @@ public static class OptimalWorkBootstrap
             nameof(WorkGiver_Scanner.HasJobOnThing), scannerParameters)
             ?? throw new MissingMethodException("Expected WorkGiver_Scanner.HasJobOnThing(Pawn, Thing, bool) returning bool.");
 
+        // These scanners override the base predicate and therefore need their own patches.
+        var refuelEligibility = AccessTools.DeclaredMethod(typeof(WorkGiver_Refuel),
+            nameof(WorkGiver_Scanner.HasJobOnThing), scannerParameters);
+        var huntEligibility = AccessTools.DeclaredMethod(typeof(WorkGiver_HunterHunt),
+            nameof(WorkGiver_Scanner.HasJobOnThing), scannerParameters);
+        var harvestEligibility = AccessTools.DeclaredMethod(typeof(WorkGiver_GrowerHarvest),
+            nameof(WorkGiver_Scanner.HasJobOnCell), new[] { typeof(Pawn), typeof(IntVec3), typeof(bool) });
+        if (refuelEligibility is null || refuelEligibility.ReturnType != typeof(bool) ||
+            huntEligibility is null || huntEligibility.ReturnType != typeof(bool) ||
+            harvestEligibility is null || harvestEligibility.ReturnType != typeof(bool))
+            throw new MissingMethodException("Expected refuel, hunt and harvest eligibility overrides.");
+
         // RimWorld 1.7.5041 declares the humanlike override on this class.
         var tendEligibility = AccessTools.Method(typeof(WorkGiver_TendOther_Humanlike),
             nameof(WorkGiver_Tend.HasJobOnThing), scannerParameters);
@@ -137,8 +149,13 @@ public static class OptimalWorkBootstrap
                 finalizer: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.RestoreBillScan)));
             harmony.Patch(billEligibility,
                 postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterBillEligibility)));
-            harmony.Patch(scannerEligibility,
-                postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterFrameEligibility)));
+            var thingEligibilityPostfix =
+                new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterFrameEligibility));
+            harmony.Patch(scannerEligibility, postfix: thingEligibilityPostfix);
+            harmony.Patch(refuelEligibility, postfix: thingEligibilityPostfix);
+            harmony.Patch(huntEligibility, postfix: thingEligibilityPostfix);
+            harmony.Patch(harvestEligibility,
+                postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterHarvestEligibility)));
             harmony.Patch(tendEligibility,
                 postfix: new HarmonyMethod(typeof(SkillRoutingPatches), nameof(SkillRoutingPatches.AfterTendEligibility)));
         }

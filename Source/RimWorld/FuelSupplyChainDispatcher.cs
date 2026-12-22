@@ -70,7 +70,13 @@ internal static class FuelSupplyChainDispatcher
             allowDesignation && consumers.Values.Any(p => p.IsCriticalThreat && woodFuels.Contains(p.FuelDefName)), targets);
         shortfallFuels.ExceptWith(woodFuels);
         var claims = component.Claims;
+        claims.PruneExpired(tick);
         var activeClaims = claims.GetActiveClaims().ToDictionary(static c => c.Order.PawnId);
+        var replannable = activeClaims.Values.Where(c => !c.Dispatched &&
+            c.Order.Category == AutomationCategory.FuelAndPower && !c.HasEatingDeferral(tick)).ToArray();
+        var replannableByPawn = replannable.ToDictionary(c => c.Order.PawnId);
+        var occupiedTargets = activeClaims.Values.Except(replannable)
+            .Where(c => c.Order.Target.Kind == DispatchTargetKind.Thing).Select(c => c.Order.Target.ThingId).ToHashSet();
         var inFlightFuel = new Dictionary<string, double>(StringComparer.Ordinal);
         var inFlightRefuels = new Dictionary<int, double>();
         var activeTrees = new HashSet<int>();
@@ -139,7 +145,7 @@ internal static class FuelSupplyChainDispatcher
             consumer => ResolveConsumer(component, consumer) is { } target
                 ? FuelPowerCollector.CollectReachableStock(map, target, consumer.FuelDefName, refuelers, reservedFuel)
                 : [],
-            inFlightFuel, inFlightRefuels);
+            inFlightFuel, inFlightRefuels, WorkerPreference);
         alerts.AddRange(plan.Alerts);
 
         var plannedByWorker = plan.Actions.ToDictionary(static action => action.WorkerPawnId);
@@ -154,11 +160,13 @@ internal static class FuelSupplyChainDispatcher
                 continue;
 
             if (mode is not (AutomationMode.Recommend or AutomationMode.Auto) ||
+                claim.AutoAccepted != (mode == AutomationMode.Auto) ||
                 !plannedByWorker.TryGetValue(order.PawnId, out var action) ||
-                order.Target.ThingId != action.TargetThingId || order.FuelConsumerThingId != action.ConsumerThingId ||
-                order.FuelDefName != action.FuelDefName || order.FuelBillLoadId != action.BillLoadId)
+                !MatchesFuelAssignment(order, action.ActionKind, action.TargetThingId, action.ConsumerThingId,
+                    action.FuelDefName, action.BillLoadId))
             {
                 claims.ReleaseClaim(order.OrderId, false, tick);
+                activeClaims.Remove(order.PawnId);
             }
         }
 
@@ -203,6 +211,12 @@ internal static class FuelSupplyChainDispatcher
             if (action.ActionKind == FuelChainActionKind.AutoDesignateTree)
                 map.designationManager.AddDesignation(new Designation(targets[action.TargetThingId], DesignationDefOf.CutPlant));
         }
+
+        PendingWorkerPreference WorkerPreference(FuelChainActionKind kind, int pawnId, int targetId,
+            int consumerId, string fuel, string? billId) =>
+            replannableByPawn.TryGetValue(pawnId, out var claim) && claim.AutoAccepted == (mode == AutomationMode.Auto) &&
+            MatchesFuelAssignment(claim.Order, kind, targetId, consumerId, fuel, billId)
+                ? claim.WorkerPreference : PendingWorkerPreference.None;
 
         bool CanAssign(FuelChainActionKind kind, int pawnId, int thingId, string fuel)
         {
@@ -264,12 +278,17 @@ internal static class FuelSupplyChainDispatcher
         bool CanUseTarget(int pawnId, Thing thing)
         {
             var target = new DispatchTargetKey(DispatchTargetKind.Thing, thing.thingIDNumber, thing.Position.x, thing.Position.z);
-            return (!activeClaims.TryGetValue(pawnId, out var claim) ||
-                    (!claim.Dispatched && claim.Order.Category == AutomationCategory.FuelAndPower &&
-                     claim.Order.Target.ThingId == thing.thingIDNumber)) &&
-                !claims.IsTargetClaimedByOther(target, pawnId, tick) && !claims.IsTargetSnoozed(target, tick);
+            return (!activeClaims.ContainsKey(pawnId) || replannableByPawn.ContainsKey(pawnId)) &&
+                !occupiedTargets.Contains(thing.thingIDNumber) && !claims.IsTargetSnoozed(target, tick);
         }
     }
+
+    private static bool MatchesFuelAssignment(DispatchOrder order, FuelChainActionKind kind, int targetId,
+        int consumerId, string fuel, string? billId) =>
+        order.Target.ThingId == targetId && order.FuelConsumerThingId == consumerId &&
+        order.FuelDefName == fuel && order.FuelBillLoadId == billId &&
+        (order.FuelActionKind == kind ||
+            (order.FuelActionKind == FuelChainActionKind.AutoDesignateTree && kind == FuelChainActionKind.CutMarkedTree));
 
     private static void AddPlacedFuel(Job job, HashSet<Thing> reserved)
     {

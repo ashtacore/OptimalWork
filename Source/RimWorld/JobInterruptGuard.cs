@@ -27,7 +27,7 @@ internal static class JobInterruptGuard
             pawn.needs?.food?.CurCategory is HungerCategory.UrgentlyHungry or HungerCategory.Starving ||
             (!canWakeForTriage && pawn.needs?.rest?.CurCategory == RestCategory.Exhausted) ||
             (order.Category != AutomationCategory.MedicalTriage &&
-             !WorkerGuardrailScorer.CanAssignNonMedicalWork(WorkerGuardrailSampler.SampleWorkerNeeds(pawn))),
+             WorkerGuardrailSampler.IsSleepingLowRest(pawn)),
             tick, lastInterruptTick, cooldownTicks);
     }
 

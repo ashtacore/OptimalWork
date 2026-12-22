@@ -14,18 +14,14 @@ internal static class WorkerGuardrailSampler
             pawn.needs?.rest?.CurLevelPercentage ?? 1f,
             !pawn.Awake(),
             SampleFoodLevel(pawn),
-            mood is null ? 0.5 : moodLevel - (pawn.mindState?.mentalBreaker?.BreakThresholdMinor ?? 0f),
             mood is null ? 0 : mood.CurInstantLevelPercentage - moodLevel);
     }
 
     internal static double SampleFoodLevel(Pawn pawn) => pawn.needs?.food?.CurLevelPercentage ?? 1f;
 
-    internal static bool HasEdibleFoodAvailable(Pawn pawn, Map map) =>
-        pawn.Map == map && FoodUtility.TryFindBestFoodSourceFor(pawn, pawn,
-            pawn.needs?.food?.Starving == true, out _, out _,
-            canRefillDispenser: false, allowForbidden: false, allowCorpse: false,
-            allowSociallyImproper: false, allowHarvest: false, ignoreReservations: false,
-            calculateWantedStackCount: false, allowVenerated: false);
+    internal static bool IsSleepingLowRest(Pawn pawn) =>
+        !pawn.Awake() && (pawn.needs?.rest?.CurLevelPercentage ?? 1f) <
+            (float)WorkerGuardrailScorer.MinSleepingRestForNonMedical;
 
     internal static MoodRiskLevel SampleMoodRisk(Pawn pawn)
     {

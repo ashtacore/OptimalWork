@@ -83,7 +83,7 @@ public static class MedicalTriagePlanner
                 break;
 
             visitedDoctors.Clear();
-            TryMatch(patient.PatientId);
+            TryMatch(patient.PatientId, allowLowRestSleepers: false);
         }
 
         // Keep that coverage while giving each patient their best feasible doctor in urgency order.
@@ -95,8 +95,22 @@ public static class MedicalTriagePlanner
 
             byDoctor.Remove(previous.Doctor.PawnId);
             visitedDoctors.Clear();
-            TryMatch(patientId); // The previous doctor is free, so a match always exists.
+            TryMatch(patientId, allowLowRestSleepers: false); // The previous doctor is free.
             fixedPatients.Add(patientId);
+        }
+
+        // Each augmentation adds one doctor while retaining every already assigned doctor.
+        // Maximum rested coverage was exhausted above, so only uncovered patients can add sleepers.
+        fixedPatients.Clear();
+        foreach (var (patient, _, _) in ordered)
+        {
+            if (byPatient.Count >= slots)
+                break;
+            if (byPatient.ContainsKey(patient.PatientId))
+                continue;
+
+            visitedDoctors.Clear();
+            TryMatch(patient.PatientId, allowLowRestSleepers: true);
         }
 
         assignedDoctors.UnionWith(byDoctor.Keys);
@@ -136,14 +150,17 @@ public static class MedicalTriagePlanner
 
         return assignments;
 
-        bool TryMatch(int patientId)
+        bool TryMatch(int patientId, bool allowLowRestSleepers)
         {
             foreach (var candidate in positiveEdges[patientId])
             {
+                if (!allowLowRestSleepers && !WorkerGuardrailScorer.CanAssignNonMedicalWork(candidate.Doctor.Needs))
+                    continue;
+
                 int doctorId = candidate.Doctor.PawnId;
                 if (!visitedDoctors.Add(doctorId) ||
                     (byDoctor.TryGetValue(doctorId, out int previousPatient) &&
-                     (fixedPatients.Contains(previousPatient) || !TryMatch(previousPatient))))
+                     (fixedPatients.Contains(previousPatient) || !TryMatch(previousPatient, allowLowRestSleepers))))
                 {
                     continue;
                 }

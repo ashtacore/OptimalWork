@@ -32,6 +32,7 @@ internal static class FoodSupplyChainDispatcher
         bool optimalHunting = ModsConfig.IsActive(OptimalHuntingPackageId);
 
         var claims = component.Claims;
+        claims.PruneExpired(tick);
         var active = claims.GetActiveClaims();
         var pendingFood = active.Where(IsReplannableFood).ToDictionary(c => c.Order.PawnId);
         var occupiedPawns = active.Where(c => !IsReplannableFood(c)).Select(c => c.Order.PawnId).ToHashSet();
@@ -210,7 +211,7 @@ internal static class FoodSupplyChainDispatcher
         var supply = new FoodSupplySnapshot(demand, meals, raw, corpses, crops, cookBill, operationalStove,
             unfueledStove.HasValue, unfueledStove, butcherBill, feasibleCookBill, feasibleButcherBill);
         var plan = FoodSupplyChainPlanner.Plan(supply, targets, workers, allowDesignation, optimalHunting,
-            HorizonHours, CanAssign);
+            HorizonHours, CanAssign, WorkerPreference);
         component.ActiveFoodAlerts.Clear();
         component.ActiveFoodAlerts.AddRange(plan.Alerts);
 
@@ -244,8 +245,20 @@ internal static class FoodSupplyChainDispatcher
                 claims.ReleaseClaim(previous.Order.OrderId, false, tick);
 
         foreach (var order in orders)
-            if (!pendingFood.TryGetValue(order.PawnId, out var previous) || !Matches(previous, order, mode))
+        {
+            if (pendingFood.TryGetValue(order.PawnId, out var previous) && Matches(previous, order, mode))
+                DispatchClaimCoordinator.RefreshPendingOrder(previous, order);
+            else
                 claims.TryCreateClaim(order, mode == AutomationMode.Auto, tick);
+        }
+
+        PendingWorkerPreference WorkerPreference(FoodActionKind kind, int pawnId, int thingId) =>
+            pendingFood.TryGetValue(pawnId, out var claim) && claim.AutoAccepted == (mode == AutomationMode.Auto) &&
+            claim.Order.Target.ThingId == thingId && claim.Order.FoodActionKind == kind &&
+            assignments.TryGetValue((kind, pawnId, thingId), out var assignment) &&
+            claim.Order.FoodBillLoadId == assignment.BillId &&
+            claim.Order.WorkGiverDefName == assignment.Scanner.def.defName
+                ? claim.WorkerPreference : PendingWorkerPreference.None;
 
         bool IsAccessible(Thing thing) => thing.Spawned && !thing.IsForbidden(Faction.OfPlayer) &&
             colonists.Any(p => !p.Downed && CanAccess(p, thing));
@@ -391,7 +404,7 @@ internal static class FoodSupplyChainDispatcher
         !claim.Dispatched && claim.Order.Category == AutomationCategory.FoodAndRecovery && !claim.Order.CrisisActionKind.HasValue;
 
     private static bool Matches(ActiveDispatchClaim claim, DispatchOrder order, AutomationMode mode) =>
-        claim.AutoAccepted == (mode == AutomationMode.Auto) && claim.Order.Urgency == order.Urgency &&
+        claim.AutoAccepted == (mode == AutomationMode.Auto) && claim.Order.PawnId == order.PawnId &&
         claim.Order.Target.ThingId == order.Target.ThingId && claim.Order.FoodActionKind == order.FoodActionKind &&
         claim.Order.WorkGiverDefName == order.WorkGiverDefName && claim.Order.FoodBillLoadId == order.FoodBillLoadId;
 
