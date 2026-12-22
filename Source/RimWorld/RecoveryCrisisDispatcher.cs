@@ -40,7 +40,8 @@ internal static class RecoveryCrisisDispatcher
         var claims = component.Claims;
         claims.PruneExpired(tick);
         var active = claims.GetActiveClaims();
-        var pending = active.Where(c => !c.Dispatched && c.Order.CrisisActionKind.HasValue).ToArray();
+        var pending = active.Where(c => !c.Dispatched && c.Order.CrisisActionKind.HasValue &&
+            !c.HasEatingDeferral(tick)).ToArray();
         var occupiedPawns = active.Except(pending).Select(c => c.Order.PawnId).ToHashSet();
         var occupiedTargets = active.Except(pending).Where(c => c.Order.Target.Kind == DispatchTargetKind.Thing)
             .Select(c => c.Order.Target.ThingId).ToHashSet();
@@ -58,7 +59,8 @@ internal static class RecoveryCrisisDispatcher
                 workers.Add(new(pawn.thingIDNumber, pawn.LabelShort, pawn.Position.x, pawn.Position.z,
                     scanners.Any(g => g is WorkGiver_HaulGeneral or WorkGiver_HaulCorpses),
                     scanners.Any(g => g is WorkGiver_PlantsCut), scanners.Any(g => g is WorkGiver_GrowerHarvest),
-                    WorkerGuardrailSampler.SampleMoodRisk(pawn)));
+                    WorkerGuardrailSampler.SampleMoodRisk(pawn),
+                    WorkerGuardrailSampler.SampleWorkerNeeds(pawn)));
         }
 
         foreach (var blight in map.listerThings.ThingsOfDef(ThingDefOf.Blight))

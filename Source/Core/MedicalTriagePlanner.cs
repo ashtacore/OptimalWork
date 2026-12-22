@@ -45,7 +45,9 @@ public static class MedicalTriagePlanner
                     long slack = (long)patient.TicksUntilDeath -
                         edge.EstimatedTravelTicks - edge.EstimatedMedicinePickupTicks - edge.EstimatedTendTicks;
                     int slackTicks = (int)Math.Clamp(slack, int.MinValue, int.MaxValue);
-                    if (doctor.HasPendingFuelClaim && GetUrgency(patient, slackTicks) < DispatchUrgency.Critical)
+                    var urgency = GetUrgency(patient, slackTicks);
+                    if ((doctor.HasPendingFuelClaim && urgency < DispatchUrgency.Critical) ||
+                        (!WorkerGuardrailScorer.CanAssignNonMedicalWork(doctor.Needs) && urgency < DispatchUrgency.LifeOrDeath))
                         continue;
 
                     candidates.Add(new(doctor, slackTicks, edge.EstimatedTravelTicks,
@@ -63,7 +65,8 @@ public static class MedicalTriagePlanner
             .DistinctBy(entry => entry.Patient.PatientId).ToArray();
         var positiveEdges = ordered.ToDictionary(entry => entry.Patient.PatientId, entry => entry.Candidates
             .Where(option => option.Slack > 0)
-            .OrderByDescending(option => option.Doctor.TendQualityScore)
+            .OrderBy(option => !WorkerGuardrailScorer.CanAssignNonMedicalWork(option.Doctor.Needs))
+            .ThenByDescending(option => option.Doctor.TendQualityScore)
             .ThenByDescending(option => option.Slack)
             .ThenBy(option => option.TravelTicks)
             .ThenBy(option => option.Doctor.PawnId).ToArray());

@@ -9,7 +9,7 @@ public sealed record PatientTriageSnapshot(
 public sealed record DoctorCandidateSnapshot(
     int PawnId, string PawnName, double TendQualityScore, bool CanEmergencyTend, bool CanOrdinaryTend,
     bool CanSelfTendEmergency, bool CanSelfTendOrdinary, bool CanRescue, bool AlreadyOnMedicalDuty,
-    bool HasPendingFuelClaim = false);
+    bool HasPendingFuelClaim = false, WorkerNeedState Needs = default);
 
 public sealed record DoctorPatientEdge(
     int DoctorId, int PatientId, bool CanReach, int EstimatedTravelTicks, int EstimatedMedicinePickupTicks,

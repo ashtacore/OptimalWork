@@ -108,6 +108,7 @@ internal static class FuelSupplyChainDispatcher
         foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
         {
             if (!WorkDispatchHook.CanSelectWork(pawn) || pawn.CurJob?.playerForced == true ||
+                (activeClaims.TryGetValue(pawn.thingIDNumber, out var claim) && claim.HasEatingDeferral(tick)) ||
                 pawn.workSettings is not { EverWork: true, Initialized: true } work)
                 continue;
 
@@ -118,7 +119,8 @@ internal static class FuelSupplyChainDispatcher
             scanners.Add(id, givers);
             workers.Add(new(id, pawn.LabelShort, pawn.Position.x, pawn.Position.z,
                 givers.Any(static g => g is WorkGiver_Refuel), givers.Any(static g => g is WorkGiver_PlantsCut),
-                givers.Any(static g => g is WorkGiver_DoBill), WorkerGuardrailSampler.SampleMoodRisk(pawn)));
+                givers.Any(static g => g is WorkGiver_DoBill), WorkerGuardrailSampler.SampleMoodRisk(pawn),
+                WorkerGuardrailSampler.SampleWorkerNeeds(pawn)));
         }
 
         var assignments = new Dictionary<(FuelChainActionKind, int, int, string), WorkGiver_Scanner?>();
@@ -147,6 +149,10 @@ internal static class FuelSupplyChainDispatcher
                 continue;
 
             var order = claim.Order;
+            if (claim.HasEatingDeferral(tick) && claim.CanExecute(component.EffectivePolicy) &&
+                IsCurrentFuelOrder(component, order))
+                continue;
+
             if (mode is not (AutomationMode.Recommend or AutomationMode.Auto) ||
                 !plannedByWorker.TryGetValue(order.PawnId, out var action) ||
                 order.Target.ThingId != action.TargetThingId || order.FuelConsumerThingId != action.ConsumerThingId ||

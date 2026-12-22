@@ -336,6 +336,15 @@ public sealed class OptimalWorkMapComponent : MapComponent
                 continue;
             }
 
+            // Vanilla's food giver can win before the normal work giver is evaluated.
+            if (!claim.Dispatched && claim.CanExecute(policy) && pawn.CurJobDef == JobDefOf.Ingest &&
+                WorkerGuardrailScorer.ShouldDeferForEatingFirst(order.Category,
+                    WorkerGuardrailSampler.SampleFoodLevel(pawn), hasEdibleFoodAvailable: false,
+                    isCurrentlyEating: true, claim.EatWaitStartedTick, tick))
+            {
+                Claims.MarkEatingDeferral(claim, tick);
+            }
+
             if (!claim.Accepted || claim.Dispatched ||
                 order.Category is AutomationCategory.FuelAndPower or AutomationCategory.FoodAndRecovery)
                 continue;

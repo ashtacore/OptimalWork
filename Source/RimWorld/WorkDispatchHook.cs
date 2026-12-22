@@ -30,9 +30,29 @@ internal static class WorkDispatchHook
         if (scanner is null)
             return true;
 
-        var job = claim.CanExecute(component.EffectivePolicy)
-            ? TryGetDispatchJob(pawn, component, order, scanner)
-            : null;
+        if (!claim.CanExecute(component.EffectivePolicy) ||
+            (order.Category != AutomationCategory.MedicalTriage &&
+             !WorkerGuardrailScorer.CanAssignNonMedicalWork(WorkerGuardrailSampler.SampleWorkerNeeds(pawn))))
+        {
+            component.Claims.ReleaseClaim(order.OrderId, false, tick);
+            return true;
+        }
+
+        if (order.Category != AutomationCategory.MedicalTriage)
+        {
+            double foodLevel = WorkerGuardrailSampler.SampleFoodLevel(pawn);
+            // Probe only while the claim can still defer and the pawn needs a meal.
+            if (WorkerGuardrailScorer.ShouldDeferForEatingFirst(order.Category, foodLevel,
+                    hasEdibleFoodAvailable: true, isCurrentlyEating: false, claim.EatWaitStartedTick, tick) &&
+                WorkerGuardrailSampler.HasEdibleFoodAvailable(pawn, map))
+            {
+                component.Claims.MarkEatingDeferral(claim, tick);
+                return true;
+            }
+            component.Claims.ClearEatingDeferral(claim);
+        }
+
+        var job = TryGetDispatchJob(pawn, component, order, scanner);
         if (job is null)
         {
             component.Claims.ReleaseClaim(order.OrderId, false, tick);

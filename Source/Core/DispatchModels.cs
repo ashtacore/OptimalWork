@@ -47,8 +47,12 @@ public sealed class ActiveDispatchClaim
     public bool Accepted { get; internal set; }
     public bool Dispatched => ActiveJobId.HasValue;
     public int? ActiveJobId { get; internal set; }
+    public int? EatWaitStartedTick { get; internal set; }
     public int LastUpdatedTick { get; internal set; }
     internal bool AutoAccepted { get; }
+
+    internal bool HasEatingDeferral(int tick) =>
+        EatWaitStartedTick.HasValue && Order.ExpiresTick > tick;
 
     internal bool CanExecute(AutomationPolicy policy) =>
         Accepted && (AutoAccepted ? policy.CanAutomate(Order.Category) : policy.CanRecommend(Order.Category));

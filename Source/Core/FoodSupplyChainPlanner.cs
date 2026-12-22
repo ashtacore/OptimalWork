@@ -164,7 +164,7 @@ public static class FoodSupplyChainPlanner
                              ? target.EnvironmentStress with { InvolvesCorpse = true } : target.EnvironmentStress
                          let travelCost = WorkerGuardrailScorer.ComputeEffectiveTravelCost(
                              WorkerGuardrailScorer.ManhattanDistance(target.CellX, target.CellZ, worker.CellX, worker.CellZ),
-                             worker.MoodRisk, stress)
+                             worker.MoodRisk, worker.Needs, stress)
                          let otherRoleSupply = OtherRoleMinSupply(worker)
                          let coverage = RemainingCoverage(worker.PawnId, target)
                          orderby coverage.Roles descending, coverage.HuntNutrition descending,
@@ -307,6 +307,7 @@ public static class FoodSupplyChainPlanner
         }
 
         bool Eligible(FoodTargetSnapshot target, FoodWorkerSnapshot worker) =>
+            WorkerGuardrailScorer.CanAssignNonMedicalWork(worker.Needs) &&
             (target.Kind switch
             {
                 FoodActionKind.RefuelStove => worker.CanRefuel,

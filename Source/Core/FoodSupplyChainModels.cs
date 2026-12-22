@@ -17,7 +17,8 @@ public sealed record FoodTargetSnapshot(
 
 public sealed record FoodWorkerSnapshot(
     int PawnId, string PawnName, int CellX, int CellZ, bool CanCook, bool CanButcher, bool CanHunt, bool CanRefuel,
-    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable);
+    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable,
+    WorkerNeedState Needs = default);
 
 public sealed record FoodChainAction(
     FoodActionKind ActionKind, int WorkerPawnId, string WorkerName, int TargetThingId, int CellX, int CellZ,

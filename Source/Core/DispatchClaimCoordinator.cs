@@ -76,8 +76,26 @@ public sealed class DispatchClaimCoordinator
 
         claim.ActiveJobId = jobId;
         claim.LastUpdatedTick = currentTick;
+        ClearEatingDeferral(claim);
         return true;
     }
+
+    public void MarkEatingDeferral(ActiveDispatchClaim claim, int currentTick)
+    {
+        if (claim.EatWaitStartedTick.HasValue || !claim.Accepted || claim.Dispatched ||
+            claim.Order.Category == AutomationCategory.MedicalTriage ||
+            !TryGetLiveClaim(claim.Order.OrderId, currentTick, out var live) || !ReferenceEquals(live, claim))
+            return;
+
+        claim.EatWaitStartedTick = currentTick;
+        // Give work selection one urgent interval to consume the claim if the meal times out.
+        long expires = (long)currentTick + WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks +
+            TickBudgetProfiler.UrgentIntervalTicks;
+        if (expires > claim.Order.ExpiresTick)
+            claim.Order = claim.Order with { ExpiresTick = (int)Math.Min(expires, int.MaxValue) };
+    }
+
+    public void ClearEatingDeferral(ActiveDispatchClaim claim) => claim.EatWaitStartedTick = null;
 
     public bool ReleaseClaim(string orderId, bool snoozeTarget, int currentTick, int snoozeTicks = 2500)
     {

@@ -69,9 +69,10 @@ public static class RecoveryCrisisPlanner
             if (actions.Count >= maxActions || usedTargets.Contains(id))
                 return;
 
-            foreach (var worker in workers.Where(w => !usedPawns.Contains(w.PawnId) && CanPerform(w, kind))
+            foreach (var worker in workers.Where(w => !usedPawns.Contains(w.PawnId) && CanPerform(w, kind) &&
+                             WorkerGuardrailScorer.CanAssignNonMedicalWork(w.Needs))
                          .OrderBy(w => WorkerGuardrailScorer.ComputeEffectiveTravelCost(
-                             WorkerGuardrailScorer.ManhattanDistance(w.CellX, w.CellZ, x, z), w.MoodRisk, stress))
+                             WorkerGuardrailScorer.ManhattanDistance(w.CellX, w.CellZ, x, z), w.MoodRisk, w.Needs, stress))
                          .ThenBy(w => w.PawnId))
             {
                 if (canAssign?.Invoke(kind, worker.PawnId, id) == false)

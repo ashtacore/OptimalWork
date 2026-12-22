@@ -33,10 +33,12 @@ internal static class FoodSupplyChainDispatcher
 
         var claims = component.Claims;
         var active = claims.GetActiveClaims();
-        var pendingFood = active.Where(c => IsPendingFood(c)).ToDictionary(c => c.Order.PawnId);
-        var occupiedPawns = active.Where(c => !IsPendingFood(c)).Select(c => c.Order.PawnId).ToHashSet();
-        var occupiedTargets = active.Where(c => !IsPendingFood(c) && c.Order.Target.Kind == DispatchTargetKind.Thing)
+        var pendingFood = active.Where(IsReplannableFood).ToDictionary(c => c.Order.PawnId);
+        var occupiedPawns = active.Where(c => !IsReplannableFood(c)).Select(c => c.Order.PawnId).ToHashSet();
+        var occupiedTargets = active.Where(c => !IsReplannableFood(c) && c.Order.Target.Kind == DispatchTargetKind.Thing)
             .Select(c => c.Order.Target.ThingId).ToHashSet();
+
+        bool IsReplannableFood(ActiveDispatchClaim claim) => IsPendingFood(claim) && !claim.HasEatingDeferral(tick);
 
         var workers = new List<FoodWorkerSnapshot>();
         var workerScanners = new Dictionary<int, (Pawn Pawn, WorkGiver_Scanner[] Scanners)>();
@@ -51,7 +53,8 @@ internal static class FoodSupplyChainDispatcher
             bool bills = scanners.Any(g => g is WorkGiver_DoBill);
             bool hunt = scanners.Any(g => g is WorkGiver_HunterHunt) && CanHunt(pawn);
             workers.Add(new(pawn.thingIDNumber, pawn.LabelShort, pawn.Position.x, pawn.Position.z,
-                bills, bills, hunt, scanners.Any(g => g is WorkGiver_Refuel), WorkerGuardrailSampler.SampleMoodRisk(pawn)));
+                bills, bills, hunt, scanners.Any(g => g is WorkGiver_Refuel), WorkerGuardrailSampler.SampleMoodRisk(pawn),
+                WorkerGuardrailSampler.SampleWorkerNeeds(pawn)));
             workerScanners.Add(pawn.thingIDNumber, (pawn, scanners));
         }
 

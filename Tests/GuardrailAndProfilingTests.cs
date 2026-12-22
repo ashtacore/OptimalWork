@@ -12,6 +12,108 @@ internal static class GuardrailAndProfilingTests
     private static readonly TaskEnvironmentStress Stress = new(IsDark: true, IsBloody: true, InvolvesCorpse: true);
     private static readonly FoodSupplySnapshot HungryColony = new(24, 6, 0, 12, 0, true, true, false, null, true, true, true);
 
+    internal static void NonMedicalPlannersProtectSleepAndPreferRecoveringWorkers()
+    {
+        WorkerNeedState deepSleep = new(RestLevel: 0.49, IsAsleep: true, MoodMargin: 0.6, MoodRate: 0.1);
+        WorkerNeedState exhausted = new(RestLevel: 0.24, MoodMargin: 0.55, MoodRate: -0.1);
+        WorkerNeedState recovering = new(RestLevel: 0.75, IsAsleep: true, MoodMargin: -0.05, MoodRate: 0.1);
+        var needs = new[] { deepSleep, exhausted, recovering };
+        var cooks = needs.Select((state, index) => new FoodWorkerSnapshot(index + 1, $"Cook {index}",
+            index * 10, 0, true, false, false, false, Needs: state)).ToArray();
+        var refuelers = needs.Select((state, index) => new FuelWorkerSnapshot(index + 1, $"Refueler {index}",
+            index * 10, 0, true, false, false, Needs: state)).ToArray();
+        var haulers = needs.Select((state, index) => new CrisisWorkerSnapshot(index + 1, $"Hauler {index}",
+            index * 10, 0, true, false, false, Needs: state)).ToArray();
+        FoodTargetSnapshot stove = new(101, "Stove", 0, 0, FoodActionKind.CookMeal, 0, false, false);
+        ExposedItemSnapshot stock = new(102, "Exposed stock", 0, 0, 60, 0, 2, false, true, true, false);
+        var readyFuel = FuelForecast(20, 0);
+        var cookingSupply = HungryColony with { RawCookableNutrition = 2 };
+
+        Require(FoodSupplyChainPlanner.Plan(cookingSupply, [stove], [cooks[0]], false, false).Actions.Count == 0 &&
+            FuelSupplyChainPlanner.Plan(readyFuel, [], [], [refuelers[0]], false).Actions.Count == 0 &&
+            RecoveryCrisisPlanner.Plan([stock], [], [haulers[0]], false).Actions.Count == 0,
+            "Cooking, refueling and recovery should leave a high-mood worker below half rest asleep even without a backup.");
+        Require(FoodSupplyChainPlanner.Plan(cookingSupply, [stove], cooks, false, false).Actions.Single() is
+                { WorkerPawnId: 3, ActionKind: FoodActionKind.CookMeal } &&
+            FuelSupplyChainPlanner.Plan(readyFuel, [], [], refuelers, false).Actions.Single() is
+                { WorkerPawnId: 3, ActionKind: FuelChainActionKind.RefuelDevice } &&
+            RecoveryCrisisPlanner.Plan([stock], [], haulers, false).Actions.Single() is
+                { WorkerPawnId: 3, ActionKind: CrisisActionKind.HaulSpoilingFood },
+            "Nearly rested, recovering workers can cover prioritized jobs ahead of closer exhausted workers.");
+
+        var task = new ManagedSkillTask("wall", "Construction", TaskStakes.LowStakes, true, 0, 20, 8, 2);
+        var workers = needs.Select((state, index) => new SkillWorkerSnapshot(index + 1, $"Builder {index}",
+            10, PassionTier.None, 1, true, true, index * index * 100, Needs: state)).ToArray();
+        Require(SkillRoutingPlanner.SelectWorker(task, workers, 0) is { PreferredPawnId: 3 } &&
+            SkillRoutingPlanner.SelectWorker(task, [workers[0]], 0) is null,
+            "Routine skill routing should protect deep sleep and prefer the recovering worker over awake exhaustion.");
+    }
+
+    internal static void WorkerNeedsChangeTravelCostOnRoutineTasks()
+    {
+        long Cost(WorkerNeedState needs) => WorkerGuardrailScorer.ComputeEffectiveTravelCost(10, MoodRiskLevel.Stable, needs, default);
+        Require(Cost(default) == 10 && Cost(new(RestLevel: 0, FoodLevel: 0, MoodMargin: 0)) == 280,
+            "Omitted needs should preserve travel cost while genuinely depleted needs should penalize routine assignments.");
+        Require(Cost(new(RestLevel: 0.39, MoodRate: -0.1)) == 150 &&
+                Cost(new(RestLevel: 0.39, MoodRate: 0.1)) == 90 &&
+                Cost(new(RestLevel: 0.50, IsAsleep: true)) == 290 &&
+                Cost(new(RestLevel: 0.75, IsAsleep: true, MoodRate: -0.1)) == 25 &&
+                Cost(new(RestLevel: 0.75, IsAsleep: true, MoodRate: 0.1)) == 10,
+            "Falling mood should worsen low rest, and recovering mood should offset the wake-up cost of nearly rested sleep.");
+    }
+
+    internal static void LifeOrDeathTriageFallsBackToSleepingDoctor()
+    {
+        PatientTriageSnapshot patient = new(3, "Bleeding patient", 0, 0, 1200, true, false, true, false, false, true);
+        DoctorCandidateSnapshot sleeping = new(1, "Sleeping doctor", 1, true, true, false, false, true, false,
+            Needs: new(RestLevel: 0.15, IsAsleep: true, FoodLevel: 0.2));
+        DoctorCandidateSnapshot rested = sleeping with { PawnId = 2, PawnName = "Rested doctor", Needs = new() };
+        DoctorPatientEdge near = new(1, 3, true, 120, 0, 180);
+        DoctorPatientEdge far = new(2, 3, true, 1400, 0, 180);
+        Require(MedicalTriagePlanner.Plan([patient], [sleeping, rested], [near, far]).Single() is
+                { DoctorId: 1, Urgency: DispatchUrgency.LifeOrDeath, EstimatedSlackTicks: > 0 } &&
+            MedicalTriagePlanner.Plan([patient], [sleeping, rested], [near, far with { EstimatedTravelTicks = 400 }])
+                .Single().DoctorId == 2,
+            "A sleeping low-rest doctor should cover lethal bleeding when a rested doctor cannot arrive in time.");
+    }
+
+    internal static void EatingDeferralHoldsClaimUntilFedOrTimedOut()
+    {
+        const int start = 110;
+        int timeout = start + WorkerGuardrailScorer.MaxEatBeforeWorkWaitTicks;
+        var claims = new DispatchClaimCoordinator();
+        DispatchOrder order = new("cook", AutomationCategory.FoodAndRecovery, DispatchUrgency.Critical, 1, "Cook",
+            "CookMeals", new(DispatchTargetKind.Thing, 101, 0, 0), "Stove", "Low food", false, 100, 120);
+
+        Require(claims.TryCreateClaim(order, true, 100), "A cook should be able to claim a stove.");
+        var claim = claims.GetActiveClaims().Single();
+        bool Defers(double food, bool available, bool eating, int tick, AutomationCategory? category = null) =>
+            WorkerGuardrailScorer.ShouldDeferForEatingFirst(category ?? order.Category, food, available, eating,
+                claim.EatWaitStartedTick, tick);
+        Require(Defers(0.34, true, false, start) && !Defers(0.34, false, false, start),
+            "A hungry worker should wait only if food can be obtained or a meal has already started.");
+        claims.MarkEatingDeferral(claim, start);
+        Require(Defers(0.34, false, true, timeout - 1) &&
+            !claims.TryCreateClaim(order with { OrderId = "backup", PawnId = 2, ExpiresTick = timeout }, true, 125),
+            "Eating should retain the exclusive claim beyond its original expiry.");
+        Require(!Defers(0.35, true, true, 200) && !Defers(0.1, true, true, start, AutomationCategory.MedicalTriage),
+            "A fed worker and a medical responder should have no eating delay.");
+        Require(claims.MarkDispatched(order.OrderId, 123, 200) && claim.EatWaitStartedTick is null,
+            "The original worker should be able to dispatch immediately once fed.");
+
+        claims.Clear();
+        Require(claims.TryCreateClaim(order, true, 100), "The timeout scenario should start with a fresh claim.");
+        claim = claims.GetActiveClaims().Single();
+        claims.MarkEatingDeferral(claim, start);
+        int expires = claim.Order.ExpiresTick;
+        claims.MarkEatingDeferral(claim, timeout - 1);
+        Require(!Defers(0.34, true, false, timeout) && claim.Order.ExpiresTick == expires &&
+            claims.GetReadyClaimForPawn(1, false, timeout) == claim,
+            "Repeated eating checks should never restart the wait or keep a hungry pawn from dispatching after timeout.");
+        Require(claims.TryCreateClaim(order with { OrderId = "backup", PawnId = 2, ExpiresTick = expires + 100 }, true, expires),
+            "An unconsumed claim should expire and free the target for another worker.");
+    }
+
     internal static void StressShiftsTravelCostWithoutDisqualifyingWorkers()
     {
         Require(WorkerGuardrailScorer.ComputeMoodDistancePenalty(MoodRiskLevel.Stable, Stress) == 0 &&

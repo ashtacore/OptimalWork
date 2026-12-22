@@ -263,7 +263,7 @@ internal static class MedicalTriageCollector
             Pawn.GetStatValue(StatDefOf.MedicalTendQuality), urgentEmergency is not null,
             humanlike is not null || animal is not null || urgentNormal is not null,
             urgentSelfEmergency is not null, self is not null || urgentSelfNormal is not null,
-            rescueGivers.Count > 0, false);
+            rescueGivers.Count > 0, false, Needs: WorkerGuardrailSampler.SampleWorkerNeeds(Pawn));
 
         internal WorkGiver_Scanner? SelectReadyGiver(
             Pawn patient, bool rescueFirst, bool urgent, bool allowsSelfTend, out Building_Bed? bed)

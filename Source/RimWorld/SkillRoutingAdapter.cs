@@ -282,7 +282,8 @@ internal static class SkillRoutingAdapter
                 IsAssignedToWorkType: assigned,
                 LearningRateFactor: available && awardsXp && stakes == TaskStakes.LowStakes &&
                     record.Level < task.BackupSkillTarget ? record.LearnRateFactor(false) : 1.0,
-                MoodRisk: moodRisk));
+                MoodRisk: moodRisk,
+                Needs: available ? WorkerGuardrailSampler.SampleWorkerNeeds(candidate) : default));
         }
 
         var decision = SkillRoutingPlanner.SelectVerifiedWorker(task, workers, tick,

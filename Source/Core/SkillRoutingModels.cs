@@ -10,7 +10,8 @@ public sealed record SkillWorkerSnapshot(
     int PawnId, string PawnName, int SkillLevel, PassionTier Passion, double EffectivenessScore,
     bool MeetsHardRequirement, bool IsAvailableNow, double DistanceToTarget,
     bool IsAssignedToWorkType = true, double LearningRateFactor = 1.0,
-    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable);
+    MoodRiskLevel MoodRisk = MoodRiskLevel.Stable,
+    WorkerNeedState Needs = default);
 
 public sealed record ManagedSkillTask(
     string TaskKey, string SkillDefName, TaskStakes Stakes, bool AwardsSkillXp,
