@@ -159,6 +159,22 @@ internal static class FoodSupplyChainPlannerTests
             "A marked animal already being hunted covers its part of the gap without another hunter.");
     }
 
+    public static void CoveredHuntingGapDoesNotChangeCookSelection()
+    {
+        var supply = Supply with { RawCookableNutrition = 3 };
+        var stove = Target(1, FoodActionKind.CookMeal);
+        var activeHunt = Target(8, FoodActionKind.HuntMarkedPrey, 15, marked: true) with { HuntInProgress = true };
+        FoodWorkerSnapshot[] cooks = [Cook with { CellX = 1 }, Cook with { PawnId = 4, CellX = 3, CanHunt = false }];
+
+        var baseline = FoodSupplyChainPlanner.Plan(supply, [stove, activeHunt], cooks, false, false);
+        var withExtraPrey = FoodSupplyChainPlanner.Plan(supply,
+            [stove, activeHunt, Target(9, FoodActionKind.HuntMarkedPrey, 10, marked: true)], cooks, false, false);
+
+        Require(baseline.Actions.Single() is { ActionKind: FoodActionKind.CookMeal, WorkerPawnId: 1 } &&
+            withExtraPrey.Actions.SequenceEqual(baseline.Actions) && withExtraPrey.Alerts.Count == 0,
+            "Extra marked prey should neither displace the closer cook nor schedule another hunt.");
+    }
+
     public static void PartiallyCoveredHuntingGapAsksForMoreMarkedPrey()
     {
         var plan = FoodSupplyChainPlanner.Plan(Supply,

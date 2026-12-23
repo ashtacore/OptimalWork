@@ -24,7 +24,7 @@ public sealed record RefineryBillCandidate(
 public sealed record RefineryIngredient(
     int StackId, string DefName, int Units, int StackUnits, double NutritionPerUnit);
 
-internal sealed record FuelRefillSource(IReadOnlyList<int> StackIds);
+internal sealed record FuelRefillSource(IReadOnlyList<int> StackIds, string? FuelDefName = null);
 internal readonly record struct FuelStockStack(int StackId, int Units);
 
 public sealed record FuelWorkerSnapshot(

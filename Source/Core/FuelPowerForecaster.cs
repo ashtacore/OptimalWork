@@ -118,7 +118,7 @@ public static class FuelPowerForecaster
                 consumer.ThingId, consumer.Label, fuel, consumer.CellX, consumer.CellZ,
                 hours, forecast.DailyBurn, forecast.Deficit, allocated, uncovered, critical, !consumer.AutoRefuelEnabled,
                 consumer.AutoRefuelEnabled && consumer.CurrentFuel <= consumer.AutoRefuelThresholdFuel,
-                urgency, reason, consumer.FullRefillItems));
+                urgency, reason, consumer.FullRefillItems, CompatibleFuelDefNames: consumer.CompatibleFuelDefNames));
         }
 
         return new FuelPowerForecast(projections, totalShortfall, criticalShortfall) { AvailableStock = initialStock };

@@ -137,7 +137,7 @@ public static class FoodSupplyChainPlanner
                 supply.HasActiveCookBill && supply.HasFeasibleCookBill,
             FoodActionKind.ButcherCorpse => supply.UnbutcheredCorpseNutrition > 0 && shortfall > 0 &&
                 supply.HasActiveButcherBill && supply.HasFeasibleButcherBill,
-            FoodActionKind.HuntMarkedPrey => gap > 0 && !optimalHuntingActive,
+            FoodActionKind.HuntMarkedPrey => huntGap > 0 && !optimalHuntingActive,
             _ => false
         };
 

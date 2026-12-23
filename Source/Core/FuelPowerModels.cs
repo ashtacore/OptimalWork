@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace OptimalWork.Core;
 
@@ -56,7 +57,12 @@ public sealed record ConsumerFuelProjection(
     DispatchUrgency Urgency,
     string Reason,
     int FullRefillItems = 0,
-    TaskEnvironmentStress EnvironmentStress = default);
+    TaskEnvironmentStress EnvironmentStress = default,
+    IReadOnlyList<string>? CompatibleFuelDefNames = null)
+{
+    internal bool AcceptsFuel(string fuel) =>
+        fuel == FuelDefName || CompatibleFuelDefNames?.Contains(fuel) == true;
+}
 
 public sealed record FuelPowerForecast(
     IReadOnlyList<ConsumerFuelProjection> Consumers,
