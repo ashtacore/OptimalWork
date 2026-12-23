@@ -274,10 +274,13 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
     internal Pawn? FindDispatchPawn(int pawnId)
     {
-        using var colonistSnapshot = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
-        foreach (var pawn in colonistSnapshot)
+        var colonists = map.mapPawns.FreeColonistsSpawned;
+        for (int i = 0; i < colonists.Count; i++)
+        {
+            var pawn = colonists[i];
             if (pawn.thingIDNumber == pawnId)
                 return pawn;
+        }
 
         return null;
     }
