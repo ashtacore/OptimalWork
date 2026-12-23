@@ -28,7 +28,8 @@ internal static class MedicalTriageCollector
         var bleedingPatients = new List<Pawn>();
         var patientsById = new Dictionary<int, Pawn>();
 
-        foreach (var pawn in map.mapPawns.AllPawnsSpawned)
+        using var spawnedPawns = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.AllPawnsSpawned);
+        foreach (var pawn in spawnedPawns)
         {
             if (pawn.CurJob is Job job)
             {
@@ -92,7 +93,8 @@ internal static class MedicalTriageCollector
             doctors.Add(new(id, "", 0, false, false, false, false, false, true));
 
         var available = new List<DoctorWork>();
-        foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+        foreach (var pawn in colonists)
         {
             if (occupiedDoctors.Contains(pawn.thingIDNumber) || pendingDoctors.Contains(pawn.thingIDNumber) ||
                 pawn.CurJob?.playerForced == true ||
@@ -180,7 +182,8 @@ internal static class MedicalTriageCollector
 
         // AllPawnsSpawned contains each worker once, regardless of job or claim ownership.
         int workers = 0;
-        foreach (var pawn in map.mapPawns.AllPawnsSpawned)
+        using var spawnedPawns = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.AllPawnsSpawned);
+        foreach (var pawn in spawnedPawns)
             if (pawn.thingIDNumber != candidatePawnId && pawn.CurJob is Job job &&
                 IsActiveMedicalDuty(job) && ++workers >= limit)
                 return false;

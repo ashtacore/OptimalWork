@@ -19,12 +19,15 @@ internal static class FoodSupplyChainDispatcher
 
     internal static void EvaluateAndQueue(Map map, OptimalWorkMapComponent component, AutomationMode mode, int tick)
     {
-        var colonists = map.mapPawns.FreeColonistsSpawned;
-        var eaters = map.mapPawns.FreeColonistsAndPrisonersSpawned
-            .Where(pawn => pawn.needs.food is not null).ToArray();
-        var eaterDemand = eaters.Select(pawn =>
-            (double)pawn.needs.food.FoodFallPerTickAssumingCategory(HungerCategory.Fed, ignoreMalnutrition: true) *
-            GenDate.TicksPerDay).ToArray();
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+        using var eaters = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsAndPrisonersSpawned);
+        eaters.Items.RemoveAll(static pawn => pawn.needs.food is null);
+        var eaterDemand = eaters.Count == 0 ? Array.Empty<double>() : new double[eaters.Count];
+        for (int i = 0; i < eaters.Count; i++)
+        {
+            eaterDemand[i] = (double)eaters[i].needs.food
+                .FoodFallPerTickAssumingCategory(HungerCategory.Fed, ignoreMalnutrition: true) * GenDate.TicksPerDay;
+        }
         double demand = eaterDemand.Sum();
         bool canQueue = mode is AutomationMode.Recommend or AutomationMode.Auto;
         bool allowDesignation = mode == AutomationMode.Auto &&
@@ -72,7 +75,7 @@ internal static class FoodSupplyChainDispatcher
             if (meal)
             {
                 var permittedEaters = new List<int>();
-                for (int i = 0; i < eaters.Length; i++)
+                for (int i = 0; i < eaters.Count; i++)
                 {
                     var eater = eaters[i];
                     if (eaterDemand[i] > 0 &&
@@ -194,7 +197,7 @@ internal static class FoodSupplyChainDispatcher
 
             if (meals + raw + corpses + crops < demand)
             {
-                var activeHunts = colonists.Select(p => p.CurJob)
+                var activeHunts = colonists.Items.Select(p => p.CurJob)
                     .Where(job => job?.def == JobDefOf.Hunt).Select(job => job!.targetA.Thing).ToHashSet();
                 foreach (var designation in map.designationManager.SpawnedDesignationsOfDef(DesignationDefOf.Hunt))
                     if (designation.target.Thing is Pawn prey && IsWildPrey(prey))
@@ -202,9 +205,12 @@ internal static class FoodSupplyChainDispatcher
                             huntInProgress: activeHunts.Contains(prey));
 
                 if (allowDesignation)
-                    foreach (var prey in map.mapPawns.AllPawnsSpawned)
+                {
+                    using var spawnedPawns = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.AllPawnsSpawned);
+                    foreach (var prey in spawnedPawns)
                         if (CanAutoDesignate(prey, map) && IsAccessible(prey))
                             AddTarget(prey, FoodActionKind.AutoDesignateHunt, EstimateMeatNutrition(prey), safe: true);
+                }
             }
         }
 
@@ -260,8 +266,17 @@ internal static class FoodSupplyChainDispatcher
             claim.Order.WorkGiverDefName == assignment.Scanner.def.defName
                 ? claim.WorkerPreference : PendingWorkerPreference.None;
 
-        bool IsAccessible(Thing thing) => thing.Spawned && !thing.IsForbidden(Faction.OfPlayer) &&
-            colonists.Any(p => !p.Downed && CanAccess(p, thing));
+        bool IsAccessible(Thing thing)
+        {
+            if (!thing.Spawned || thing.IsForbidden(Faction.OfPlayer))
+                return false;
+
+            foreach (var pawn in colonists)
+                if (!pawn.Downed && CanAccess(pawn, thing))
+                    return true;
+
+            return false;
+        }
 
         void AddTarget(Thing thing, FoodActionKind kind, double nutrition = 0, bool marked = false, bool safe = false,
             bool huntInProgress = false)
@@ -310,9 +325,9 @@ internal static class FoodSupplyChainDispatcher
 
         bool HasFeasibleBill(FoodActionKind kind, Building_WorkTable table, bool operational)
         {
-            if (colonists.Any(p => p.CurJob is { bill: { } bill } job && job.targetA.Thing == table &&
-                    IsRecipe(bill.recipe, kind)))
-                return true;
+            foreach (var pawn in colonists)
+                if (pawn.CurJob is { bill: { } bill } job && job.targetA.Thing == table && IsRecipe(bill.recipe, kind))
+                    return true;
 
             foreach (var claim in active)
             {

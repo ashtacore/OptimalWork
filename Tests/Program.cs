@@ -8,6 +8,9 @@ internal static class Program
     {
         (string Name, Action Run)[] tests =
         [
+            (nameof(SnapshotListPoolTests.ReusedGetterCannotInvalidateSnapshot), SnapshotListPoolTests.ReusedGetterCannotInvalidateSnapshot),
+            (nameof(SnapshotListPoolTests.NestedRentalKeepsOuterIterationIntact), SnapshotListPoolTests.NestedRentalKeepsOuterIterationIntact),
+            (nameof(SnapshotListPoolTests.ReturnedBufferClearsAndReusesStorage), SnapshotListPoolTests.ReturnedBufferClearsAndReusesStorage),
             (nameof(WorkCellIndicatorTests.DirectionFollowsWorkPriorityOrder), WorkCellIndicatorTests.DirectionFollowsWorkPriorityOrder),
             (nameof(WorkCellIndicatorTests.PendingRecommendationTakesPrecedenceOverAutoOverride), WorkCellIndicatorTests.PendingRecommendationTakesPrecedenceOverAutoOverride),
             (nameof(WorkCellIndicatorTests.AutoOverrideShowsOnlyWhileItsPriorityIsCurrent), WorkCellIndicatorTests.AutoOverrideShowsOnlyWhileItsPriorityIsCurrent),

@@ -21,7 +21,7 @@ internal static class PrisonerMedicalTrainingDispatcher
         if (trackedPawns.Count == 0)
             return;
 
-        var pawns = map.mapPawns.AllPawns;
+        using var pawns = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.AllPawns);
         var protectedBills = GetProtectedBills(pawns);
         foreach (var pawn in pawns)
         {
@@ -44,7 +44,7 @@ internal static class PrisonerMedicalTrainingDispatcher
         var remove = RecipeDefOf.RemoveBodyPart;
         var colony = ReadColony(map, component, tick, install, remove);
         var medicineByCare = new Dictionary<MedicalCareCategory, int>();
-        var pawns = map.mapPawns.AllPawns;
+        using var pawns = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.AllPawns);
         var protectedBills = GetProtectedBills(pawns);
         var candidates = new List<PrisonerPracticeCandidate>(trackedPawns.Count);
         var targets = new Dictionary<int, (Pawn Pawn, BodyPartRecord? InstallPart, BodyPartRecord? RemovePart,
@@ -56,7 +56,7 @@ internal static class PrisonerMedicalTrainingDispatcher
                 return;
 
             var pawnProtectedBills = pawn.MapHeld is { } heldMap && heldMap != map
-                ? GetProtectedBills(heldMap.mapPawns.AllPawns) : protectedBills;
+                ? GetProtectedBills(heldMap) : protectedBills;
             if (pawnProtectedBills != protectedBills)
                 pawnProtectedBills.UnionWith(protectedBills);
             var candidate = ReadCandidate(pawn, map, store, colony, install, remove, medicineByCare,
@@ -124,7 +124,7 @@ internal static class PrisonerMedicalTrainingDispatcher
     {
         var store = component.PrisonerTraining;
         CancelUnstartedManagedBills(prisoner, store, store.GetManagedBillsForPrisoner(prisoner.thingIDNumber),
-            GetProtectedBills(prisoner.MapHeld?.mapPawns.AllPawns));
+            GetProtectedBills(prisoner.MapHeld));
     }
 
     internal static bool CanStartManagedBill(Bill_Medical bill, Pawn prisoner, OptimalWorkMapComponent component)
@@ -313,13 +313,22 @@ internal static class PrisonerMedicalTrainingDispatcher
     private static bool HasEmergency(Map map, OptimalWorkMapComponent component, int tick) =>
         component.Claims.GetActiveClaims().Any(claim => claim.Order.ExpiresTick > tick &&
             (claim.Order.Category == AutomationCategory.MedicalTriage || claim.Order.Urgency >= DispatchUrgency.Critical)) ||
-        map.mapPawns.FreeColonistsSpawned.Any(pawn =>
-            pawn.health.hediffSet.BleedRateTotal > MedicalTriagePlanner.MinBleedingRate) ||
+        HasBleedingColonist(map) ||
         component.LastFuelPowerForecast?.Consumers.Any(consumer => consumer.IsCriticalThreat) == true ||
         component.ActiveFuelAlerts.Any(alert => alert.IsCritical) ||
         component.ActiveFoodAlerts.Any(alert => alert.IsCritical) ||
         component.ActiveCrisisAlerts.Any(alert => alert.IsCritical) ||
         GenHostility.AnyHostileActiveThreatToPlayer(map, false, false);
+
+    private static bool HasBleedingColonist(Map map)
+    {
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+        foreach (var pawn in colonists)
+            if (pawn.health.hediffSet.BleedRateTotal > MedicalTriagePlanner.MinBleedingRate)
+                return true;
+
+        return false;
+    }
 
     private static bool NeedsTraining(Map map, WorkGiver_DoBill scanner, WorkTypeDef workType,
         RecipeDef? recipe, int target, int desiredBackupCount)
@@ -329,7 +338,8 @@ internal static class PrisonerMedicalTrainingDispatcher
 
         IEnumerable<PrisonerPracticeSurgeon> GetSurgeons()
         {
-            foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+            using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+            foreach (var pawn in colonists)
             {
                 if (WorkDispatchHook.IsAssignedToScanner(pawn, scanner, workType) &&
                     pawn.skills?.GetSkill(SkillDefOf.Medicine) is { TotallyDisabled: false } medicine)
@@ -359,12 +369,15 @@ internal static class PrisonerMedicalTrainingDispatcher
         return minimum;
     }
 
-    private static HashSet<Bill> GetProtectedBills(IEnumerable<Pawn>? pawns)
+    private static HashSet<Bill> GetProtectedBills(Map? map)
+    {
+        using var pawns = SnapshotListPool<Pawn>.RentCopy(map?.mapPawns.AllPawns);
+        return GetProtectedBills(pawns);
+    }
+
+    private static HashSet<Bill> GetProtectedBills(SnapshotListPool<Pawn>.Snapshot pawns)
     {
         var bills = new HashSet<Bill>();
-        if (pawns is null)
-            return bills;
-
         foreach (var pawn in pawns)
         {
             if (pawn.CurJob?.bill is { } active)

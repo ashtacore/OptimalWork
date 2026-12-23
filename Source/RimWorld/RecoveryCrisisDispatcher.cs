@@ -47,7 +47,8 @@ internal static class RecoveryCrisisDispatcher
         var occupiedTargets = active.Except(pending).Where(c => c.Order.Target.Kind == DispatchTargetKind.Thing)
             .Select(c => c.Order.Target.ThingId).ToHashSet();
 
-        foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+        foreach (var pawn in colonists)
         {
             if (!WorkDispatchHook.CanSelectWork(pawn) || pawn.CurJob?.playerForced == true ||
                 pawn.workSettings is not { EverWork: true, Initialized: true } settings)

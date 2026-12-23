@@ -111,7 +111,8 @@ internal static class FuelSupplyChainDispatcher
         var scanners = new Dictionary<int, WorkGiver_Scanner[]>();
         var pawns = new Dictionary<int, Pawn>();
 
-        foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+        foreach (var pawn in colonists)
         {
             if (!WorkDispatchHook.CanSelectWork(pawn) || pawn.CurJob?.playerForced == true ||
                 (activeClaims.TryGetValue(pawn.thingIDNumber, out var claim) && claim.HasEatingDeferral(tick)) ||
@@ -745,9 +746,14 @@ internal static class FuelSupplyChainDispatcher
 
     private static double SurplusFoodNutrition(Map map)
     {
-        var colonists = map.mapPawns.FreeColonistsSpawned;
-        double reserve = colonists.Sum(pawn => pawn.needs.food is { } need
-            ? (double)need.FoodFallPerTickAssumingCategory(HungerCategory.Fed, ignoreMalnutrition: true) * GenDate.TicksPerDay : 0);
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+        double reserve = 0;
+        foreach (var pawn in colonists)
+        {
+            if (pawn.needs.food is { } need)
+                reserve += (double)need.FoodFallPerTickAssumingCategory(HungerCategory.Fed, ignoreMalnutrition: true) *
+                    GenDate.TicksPerDay;
+        }
         var reserved = new HashSet<Thing>(map.reservationManager.AllReservedThings());
         double stock = 0;
         foreach (var thing in map.listerThings.ThingsInGroup(ThingRequestGroup.FoodSourceNotPlantOrTree))
@@ -756,10 +762,19 @@ internal static class FuelSupplyChainDispatcher
                 continue;
 
             double nutrition = FoodNutritionPerUnit(thing);
-            if (nutrition > 0 && colonists.Any(pawn => !pawn.Downed && pawn.RaceProps.CanEverEat(thing) &&
-                !thing.IsForbidden(pawn) && !thing.Position.IsForbidden(pawn) &&
-                pawn.CanReach(thing, PathEndMode.ClosestTouch, Danger.Some)))
-                stock += nutrition * thing.stackCount;
+            if (!(nutrition > 0))
+                continue;
+
+            foreach (var pawn in colonists)
+            {
+                if (!pawn.Downed && pawn.RaceProps.CanEverEat(thing) &&
+                    !thing.IsForbidden(pawn) && !thing.Position.IsForbidden(pawn) &&
+                    pawn.CanReach(thing, PathEndMode.ClosestTouch, Danger.Some))
+                {
+                    stock += nutrition * thing.stackCount;
+                    break;
+                }
+            }
         }
 
         return Math.Max(0, stock - reserve);

@@ -11,7 +11,7 @@ internal static class BaselinePriorityCollector
     internal static List<PawnWorkSnapshot> CollectPawns(Map map, List<WorkTypeDef> workTypes,
         Dictionary<WorkTypeDef, List<WorkGiverDef>> demandGivers)
     {
-        var colonists = map.mapPawns.FreeColonistsSpawned;
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
         var snapshots = new List<PawnWorkSnapshot>(colonists.Count);
         var samples = new List<SkillSample>();
         foreach (var pawn in colonists)
@@ -90,7 +90,8 @@ internal static class BaselinePriorityCollector
         int animalPatients = 0;
         int urgentHumanPatients = 0;
         int urgentAnimalPatients = 0;
-        foreach (var pawn in map.mapPawns.AllPawnsSpawned)
+        using var spawnedPawns = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.AllPawnsSpawned);
+        foreach (var pawn in spawnedPawns)
         {
             if (!HealthAIUtility.ShouldBeTendedNowByPlayer(pawn))
                 continue;
