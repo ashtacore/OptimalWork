@@ -218,6 +218,15 @@ public static class OptimalWorkBootstrap
     {
         RequireHarmony3();
 
+        var setPriority = AccessTools.DeclaredMethod(typeof(Pawn_WorkSettings), nameof(Pawn_WorkSettings.SetPriority),
+            new[] { typeof(WorkTypeDef), typeof(int) });
+        if (setPriority is null || setPriority.IsStatic || setPriority.ReturnType != typeof(void))
+            throw new MissingMethodException("Expected Pawn_WorkSettings.SetPriority(WorkTypeDef, int) returning void.");
+
+        var workSettingsPawn = AccessTools.DeclaredField(typeof(Pawn_WorkSettings), "pawn");
+        if (workSettingsPawn is null || workSettingsPawn.IsStatic || workSettingsPawn.FieldType != typeof(Pawn))
+            throw new MissingFieldException("Expected Pawn_WorkSettings.pawn to hold the owning Pawn.");
+
         var drawWorkBox = AccessTools.Method(typeof(WidgetsWork), nameof(WidgetsWork.DrawWorkBoxFor),
             new[] { typeof(float), typeof(float), typeof(Pawn), typeof(WorkTypeDef), typeof(bool) });
         if (drawWorkBox is null || drawWorkBox.ReturnType != typeof(void))
@@ -244,6 +253,8 @@ public static class OptimalWorkBootstrap
         var harmony = new Harmony(WorkTabHarmonyId);
         try
         {
+            harmony.Patch(setPriority,
+                postfix: new HarmonyMethod(typeof(WorkTabOverlayPatch), nameof(WorkTabOverlayPatch.AfterSetPriority)));
             harmony.Patch(drawWorkBox,
                 prefix: new HarmonyMethod(typeof(WorkTabOverlayPatch), nameof(WorkTabOverlayPatch.BeforeWorkBox)),
                 postfix: new HarmonyMethod(typeof(WorkTabOverlayPatch), nameof(WorkTabOverlayPatch.AfterWorkBox)));

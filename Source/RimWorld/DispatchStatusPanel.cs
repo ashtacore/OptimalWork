@@ -3,7 +3,6 @@ using OptimalWork.Core;
 using RimWorld.Planet;
 using UnityEngine;
 using Verse;
-using Verse.AI;
 
 namespace OptimalWork.RimWorld;
 
@@ -39,7 +38,7 @@ internal sealed class DispatchStatusPanel
         var claims = component.Claims.GetActiveClaims();
         int count = 0;
         foreach (var claim in claims)
-            if (claim.Order.ExpiresTick > tick)
+            if (IsVisible(claim, tick))
                 count++;
 
         float top = Padding;
@@ -121,7 +120,7 @@ internal sealed class DispatchStatusPanel
                         float y = 0f;
                         foreach (var claim in claims)
                         {
-                            if (claim.Order.ExpiresTick <= tick)
+                            if (!IsVisible(claim, tick))
                                 continue;
 
                             DrawClaim(map, component, claim, policy, contentWidth, y);
@@ -172,15 +171,14 @@ internal sealed class DispatchStatusPanel
         {
             component.Claims.AcceptClaim(order.OrderId, tick);
         }
-        else if (claim.ActiveJobId is int jobId)
+        else if (claim.Dispatched)
         {
             var pawn = component.FindDispatchPawn(order.PawnId);
-            bool canStop = pawn is not null && JobInterruptGuard.CanManuallyStop(pawn, jobId);
+            bool canStop = pawn is not null && JobInterruptGuard.CanManuallyStop(pawn, claim);
             if (DrawButton(buttonsX, y, claim, "Stop", active: canStop) && IsLive(component, claim) &&
-                pawn is not null && JobInterruptGuard.CanManuallyStop(pawn, jobId) &&
-                component.Claims.ReleaseClaim(order.OrderId, true, tick))
+                pawn is not null)
             {
-                pawn.jobs.EndCurrentJob(JobCondition.InterruptForced);
+                component.StopDispatchedClaim(pawn, claim, tick);
             }
         }
 
@@ -203,9 +201,12 @@ internal sealed class DispatchStatusPanel
         return Widgets.ButtonText(rect, action, active: active) && active && pressedButton == button;
     }
 
+    private static bool IsVisible(ActiveDispatchClaim claim, int tick) =>
+        claim.Order.ExpiresTick > tick || DispatchClaimCoordinator.TracksActiveSupplyJob(claim);
+
     private static bool IsLive(OptimalWorkMapComponent component, ActiveDispatchClaim displayedClaim)
     {
-        if (displayedClaim.Order.ExpiresTick <= Find.TickManager.TicksGame)
+        if (!IsVisible(displayedClaim, Find.TickManager.TicksGame))
             return false;
 
         foreach (var claim in component.Claims.GetActiveClaims())

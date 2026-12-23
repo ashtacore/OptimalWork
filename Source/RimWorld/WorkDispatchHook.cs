@@ -110,16 +110,36 @@ internal static class WorkDispatchHook
         var job = TryGetDispatchJob(pawn, component, order, scanner);
         if (job is not null)
         {
-            int jobId = job.loadID;
-            pawn.jobs.StartJob(job, JobCondition.InterruptForced, tag: scanner.def.tagToGive);
-            if (pawn.CurJob?.loadID == jobId)
+            // StartJob may run a vanilla haul first and queue the dispatch behind it.
+            if (component.Claims.MarkDispatched(order.OrderId, job.loadID, tick))
             {
-                RecordDispatch(pawn, component, claim, job, tick);
-                return;
+                pawn.jobs.StartJob(job, JobCondition.InterruptForced, tag: scanner.def.tagToGive);
+                if (IsDispatchedJobActive(pawn, claim))
+                    return;
+            }
+            else
+            {
+                JobMaker.ReturnToPool(job);
             }
         }
 
         component.Claims.ReleaseClaim(order.OrderId, false, tick);
+    }
+
+    internal static bool IsDispatchedJobActive(Pawn pawn, ActiveDispatchClaim claim) =>
+        GetTrackedDispatchedJob(pawn, claim) is not null;
+
+    internal static Job? GetTrackedDispatchedJob(Pawn pawn, ActiveDispatchClaim claim)
+    {
+        var current = pawn.CurJob;
+        var queue = pawn.jobs.jobQueue;
+        int count = queue.Count;
+        var first = count == 1 ? queue[0].job : null;
+        if (!DispatchClaimCoordinator.IsTrackedDispatchedJobActive(claim, current?.loadID, count,
+                first?.loadID, first?.playerForced == true))
+            return null;
+
+        return current?.loadID == claim.ActiveJobId ? current : first;
     }
 
     internal static bool IsVanillaMealIngest(Job job, double foodLevel) =>

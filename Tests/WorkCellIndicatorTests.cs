@@ -98,6 +98,27 @@ internal static class WorkCellIndicatorTests
         }
     }
 
+    internal static void OffscreenBulkEditsRetireAutoArrowBeforeRepaint()
+    {
+        var store = new ActiveAutoOverrideStore();
+        store.Record(1, "Cooking", new AppliedPriorityOverride(3, 1, 100));
+        Program.Require(IndicatorAt(1).Kind == WorkCellOverrideKind.ActiveAutoOverride,
+            "Auto raising Cooking from 3 to 1 should display an Auto arrow.");
+
+        // The first edit sets priority 2. Its setter retires the record before any repaint.
+        store.Retire(1, "Cooking");
+        Program.Require(!IndicatorAt(1).HasIndicator,
+            "The first edit must remove the override immediately, even when queried for its applied priority.");
+
+        // The second edit sets priority 1 again while the row is still offscreen.
+        store.Retire(1, "Cooking");
+        Program.Require(!IndicatorAt(1).HasIndicator,
+            "The old Auto arrow must stay gone when the row comes back onscreen at priority 1.");
+
+        WorkCellOverrideIndicator IndicatorAt(int priority) =>
+            WorkCellIndicatorResolver.Resolve(priority, null, store.ResolveForLivePriority(1, "Cooking", priority));
+    }
+
     internal static void NoChangeShowsNoIndicator()
     {
         var indicator = WorkCellIndicatorResolver.Resolve(2, null, null);

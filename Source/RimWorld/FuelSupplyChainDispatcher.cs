@@ -304,9 +304,9 @@ internal static class FuelSupplyChainDispatcher
     private static (Pawn Pawn, Job Job, Thing Target)? GetActiveFuelJob(
         OptimalWorkMapComponent component, ActiveDispatchClaim claim)
     {
-        if (claim.Order.Category != AutomationCategory.FuelAndPower || claim.ActiveJobId is not int jobId ||
+        if (claim.Order.Category != AutomationCategory.FuelAndPower || !claim.Dispatched ||
             component.FindDispatchPawn(claim.Order.PawnId) is not { Spawned: true, Dead: false } pawn ||
-            pawn.CurJob is not { } job || job.loadID != jobId ||
+            WorkDispatchHook.GetTrackedDispatchedJob(pawn, claim) is not { } job ||
             job.targetA.Thing is not { Spawned: true } target || target.Map != pawn.Map ||
             target.thingIDNumber != claim.Order.Target.ThingId)
             return null;

@@ -31,15 +31,26 @@ internal static class JobInterruptGuard
             tick, lastInterruptTick, cooldownTicks);
     }
 
-    internal static bool CanManuallyStop(Pawn pawn, int claimedJobId)
+    internal static bool CanManuallyStop(Pawn pawn, ActiveDispatchClaim claim)
     {
-        var job = pawn.CurJob;
-        return EmergencyInterruptPolicy.CanManuallyStop(claimedJobId, job?.loadID, GetProtection(pawn, job));
+        if (pawn.CurJob is not { } current)
+            return false;
+
+        var queue = pawn.jobs.jobQueue;
+        int count = queue.Count;
+        var first = count == 1 ? queue[0].job : null;
+        if (current.loadID != claim.ActiveJobId &&
+            ((current.def != JobDefOf.HaulToCell && current.def != JobDefOf.HaulToContainer) ||
+             first is null || !first.def.allowOpportunisticPrefix || IsProtectedJob(first)))
+            return false;
+
+        return EmergencyInterruptPolicy.CanManuallyStop(claim, current.loadID, count, first?.loadID,
+            first?.playerForced == true, GetProtection(pawn, current, ignoreQueue: true));
     }
 
-    private static JobStopProtection GetProtection(Pawn pawn, Job? job) =>
+    private static JobStopProtection GetProtection(Pawn pawn, Job? job, bool ignoreQueue = false) =>
         new(pawn.Drafted, pawn.InMentalState, job?.playerForced == true,
-            pawn.jobs.jobQueue.Count > 0 || pawn.mindState.priorityWork.IsPrioritized,
+            (!ignoreQueue && pawn.jobs.jobQueue.Count > 0) || pawn.mindState.priorityWork.IsPrioritized,
             job is not null && IsProtectedJob(job));
 
     internal static bool IsProtectedJob(Job job)
