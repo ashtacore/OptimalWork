@@ -8,6 +8,24 @@ namespace OptimalWork.Tests;
 
 internal static class FuelSupplyChainPlannerTests
 {
+    internal static void QueuedRefuelIgnoresStoneChunkCarryLimit()
+    {
+        int units = FuelSupplyChainPlanner.EstimatePendingRefuelUnits(isCurrentJob: false,
+            carriedUnits: 0, carriedCapacity: 1, reservedUnits: 22, pickupCapacity: 75, jobCount: -1,
+            fullRefillItems: 44);
+
+        Require(units == 22, "A hauled stone chunk must not cap a queued refuel's reserved wood pickup.");
+    }
+
+    internal static void QueuedRefuelIgnoresSeparatelyHauledLogs()
+    {
+        int units = FuelSupplyChainPlanner.EstimatePendingRefuelUnits(isCurrentJob: false,
+            carriedUnits: 12, carriedCapacity: 75, reservedUnits: 22, pickupCapacity: 75, jobCount: 30,
+            fullRefillItems: 44);
+
+        Require(units == 22, "Separately hauled logs must not increase a queued refuel's reserved wood pickup.");
+    }
+
     internal static void AvailableWoodSchedulesDirectRefuelWithoutCuttingTrees()
     {
         var plan = FuelSupplyChainPlanner.Plan(Forecast(allocated: 20),

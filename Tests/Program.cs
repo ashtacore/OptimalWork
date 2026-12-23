@@ -161,6 +161,8 @@ internal static class Program
             (nameof(FuelSupplyChainPlannerTests.SplitStacksCoverRefillWithoutStartingTreeWork), FuelSupplyChainPlannerTests.SplitStacksCoverRefillWithoutStartingTreeWork),
             (nameof(FuelSupplyChainPlannerTests.DisjointAllowedAreasRequireTreesOrBlocker), FuelSupplyChainPlannerTests.DisjointAllowedAreasRequireTreesOrBlocker),
             (nameof(FuelSupplyChainPlannerTests.LostStackBlocksPreviouslyAffordableRefineryBill), FuelSupplyChainPlannerTests.LostStackBlocksPreviouslyAffordableRefineryBill),
+            (nameof(FuelSupplyChainPlannerTests.QueuedRefuelIgnoresStoneChunkCarryLimit), FuelSupplyChainPlannerTests.QueuedRefuelIgnoresStoneChunkCarryLimit),
+            (nameof(FuelSupplyChainPlannerTests.QueuedRefuelIgnoresSeparatelyHauledLogs), FuelSupplyChainPlannerTests.QueuedRefuelIgnoresSeparatelyHauledLogs),
             (nameof(FuelSupplyChainPlannerTests.NextRefreshCreditsRunningBatchAndRefuel), FuelSupplyChainPlannerTests.NextRefreshCreditsRunningBatchAndRefuel),
             (nameof(FuelSupplyChainPlannerTests.OrganicBillsRespectSharedColonistFoodReserve), FuelSupplyChainPlannerTests.OrganicBillsRespectSharedColonistFoodReserve),
             (nameof(FuelSupplyChainPlannerTests.SurplusTreeYieldCoversNextConsumer), FuelSupplyChainPlannerTests.SurplusTreeYieldCoversNextConsumer),

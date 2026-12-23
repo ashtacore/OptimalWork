@@ -320,27 +320,18 @@ internal static class FuelSupplyChainDispatcher
             return 0;
 
         int needed = comp.GetFuelCountToFullyRefuel();
-        var carried = pawn.carryTracker.CarriedThing;
+        bool isCurrentJob = pawn.CurJob == job;
+        var carried = isCurrentJob ? pawn.carryTracker.CarriedThing : null;
         int carriedUnits = carried is not null && carried.def.defName == fuel ? carried.stackCount : 0;
         var current = job.targetB.Thing;
         if (!comp.Props.atomicFueling)
         {
-            int planned = carriedUnits;
-            ThingDef? carryDef = carried?.def;
-            if (current is not null && current != carried)
-            {
-                int reserved = ReservedUnits(current);
-                if (reserved > 0)
-                {
-                    planned += reserved;
-                    carryDef ??= current.def;
-                }
-            }
-
-            if (planned <= 0 || carryDef is null)
-                return 0;
-
-            return Math.Min(needed, Math.Min(planned, pawn.carryTracker.MaxStackSpaceEver(carryDef)));
+            int reserved = current != carried ? ReservedUnits(current) : 0;
+            int carriedCapacity = carried is not null ? pawn.carryTracker.MaxStackSpaceEver(carried.def) : 0;
+            int pickupCapacity = reserved > 0 && current is not null && carried is null
+                ? pawn.carryTracker.MaxStackSpaceEver(current.def) : 0;
+            return FuelSupplyChainPlanner.EstimatePendingRefuelUnits(isCurrentJob, carriedUnits, carriedCapacity,
+                reserved, pickupCapacity, job.count, needed);
         }
 
         int units = carriedUnits + (carriedUnits == 0 ? ReservedUnits(current) : 0);
@@ -348,7 +339,7 @@ internal static class FuelSupplyChainDispatcher
             foreach (var pickup in queue)
                 if (pickup.Thing != current)
                     units += ReservedUnits(pickup.Thing);
-        if (job.placedThings is { } placed)
+        if (isCurrentJob && job.placedThings is { } placed)
             foreach (var pickup in placed)
                 if (pickup.thing is { Spawned: true } stack && stack.Map == pawn.Map && stack.def.defName == fuel)
                     units += Math.Min(pickup.Count, stack.stackCount);
