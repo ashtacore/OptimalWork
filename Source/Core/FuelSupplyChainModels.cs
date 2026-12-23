@@ -44,4 +44,7 @@ public sealed record FuelChainAction(
 
 public sealed record ColonyBlockerAlert(string Key, string Label, string Explanation, bool IsCritical, int? FocusThingId);
 
-public sealed record FuelSupplyChainPlan(IReadOnlyList<FuelChainAction> Actions, IReadOnlyList<ColonyBlockerAlert> Alerts);
+public sealed record FuelSupplyChainPlan(IReadOnlyList<FuelChainAction> Actions, IReadOnlyList<ColonyBlockerAlert> Alerts)
+{
+    public IReadOnlyDictionary<int, (string FuelDefName, int Units)>? EffectiveFuelCommitments { get; init; }
+}

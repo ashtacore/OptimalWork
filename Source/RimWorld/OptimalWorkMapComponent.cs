@@ -89,6 +89,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public int? LastUrgentEvaluationTick { get; private set; }
     public int? LastForecastEvaluationTick { get; private set; }
     public FuelPowerForecast? LastFuelPowerForecast { get; private set; }
+    internal IReadOnlyDictionary<int, (string FuelDefName, int Units)>? LastEffectiveFuelCommitments { get; set; }
 
     internal bool IsMarkedCriticalLoad(int thingId) => criticalLoadThingIds.Contains(thingId);
 
@@ -98,6 +99,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
             criticalLoadThingIds.Add(thingId);
 
         LastFuelPowerForecast = null;
+        LastEffectiveFuelCommitments = null;
     }
 
     public override void FinalizeInit()
@@ -207,6 +209,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
     {
         var forecast = fuelPowerCollector.Collect(map, this, tick);
         LastFuelPowerForecast = forecast;
+        LastEffectiveFuelCommitments = null;
         if (fuelMode is AutomationMode mode)
             FuelSupplyChainDispatcher.EvaluateAndQueue(map, this, forecast, mode, tick);
     }
@@ -584,6 +587,7 @@ public sealed class OptimalWorkMapComponent : MapComponent
             LastUrgentEvaluationTick = null;
             LastForecastEvaluationTick = null;
             LastFuelPowerForecast = null;
+            LastEffectiveFuelCommitments = null;
             TickProfiler.Reset();
             fuelPowerCollector.Clear();
         }

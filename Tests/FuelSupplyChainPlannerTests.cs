@@ -364,6 +364,44 @@ internal static class FuelSupplyChainPlannerTests
             "When one eligible worker can reach both endpoints, being busy does not create a fuel shortage.");
     }
 
+    internal static void StovePickupPreservesReselectedWoodCommitment()
+    {
+        var first = new FuelConsumerSnapshot(50, "First generator", "WoodLog", 0, 0, 5, 30, 30, 5, true, true,
+            FuelConsumptionKind.Continuous, 1, false, 0, true, -1, 0, FullRefillItems: 25,
+            CompatibleFuelDefNames: ["WoodLog", "B"]);
+        var second = first with { ThingId = 51, Label = "Second generator", AutoRefuelThresholdFuel = 4 };
+        var forecast = FuelPowerForecaster.Evaluate([first, second], [], [new("WoodLog", 50), new("B", 30)]);
+        Require(forecast.Consumers[0] is { FuelDefName: "WoodLog", AllocatedStock: 25, ReadyForRefuelNow: true,
+                IsCriticalThreat: true } &&
+            forecast.Consumers[1] is { FuelDefName: "B", AllocatedStock: 25, ReadyForRefuelNow: false,
+                IsCriticalThreat: true },
+            "The forecast should allocate wood to the ready generator and B to the generator above threshold.");
+
+        FuelStockStack[] wood = [new(100, 50)];
+        var plan = FuelSupplyChainPlanner.Plan(forecast, [], [], [Worker(1, 1)], false, 0, null, null,
+            (_, target) => target == 50 ? new([101], "B") : null, null,
+            (_, fuel) => fuel == "WoodLog" ? wood : [new(101, 25), new(102, 5)]);
+        Require(plan.Actions.Single() is
+            { ActionKind: FuelChainActionKind.RefuelDevice, TargetThingId: 50, FuelDefName: "B" },
+            "The ready generator should take the nearby 25-unit B stack.");
+
+        var commitments = plan.EffectiveFuelCommitments ?? throw new InvalidOperationException("Missing fuel commitments.");
+        Require(commitments.GetValueOrDefault(50) == ("B", 25) &&
+            commitments.GetValueOrDefault(51) == ("WoodLog", 25),
+            "After the B pickup, the generator above threshold should have 25 wood reserved.");
+
+        var stoveInputs = new Dictionary<int, int> { [100] = 50 };
+        bool PreservesCommitments(IReadOnlyList<FuelStockStack> reachableWood) =>
+            FuelSupplyChainPlanner.PreservesRefuelCommitments(
+                commitments.Values.Where(commitment => commitment.FuelDefName == "WoodLog")
+                    .Select(commitment => (reachableWood, commitment.Units)), stoveInputs);
+
+        Require(!PreservesCommitments(wood),
+            "The stove cannot take the only wood stack while the second generator needs 25 units.");
+        Require(PreservesCommitments([.. wood, new(103, 25)]),
+            "The stove can take all 50 wood when a separate reachable stack covers the generator's commitment.");
+    }
+
     internal static void LostStackBlocksPreviouslyAffordableRefineryBill()
     {
         var forecast = Pair(Forecast(allocated: 22), Forecast("Chemfuel", shortfall: 35), ("WoodLog", 145));

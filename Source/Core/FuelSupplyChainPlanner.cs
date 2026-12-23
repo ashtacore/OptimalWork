@@ -32,6 +32,7 @@ public static class FuelSupplyChainPlanner
             ? new Dictionary<string, double>(StringComparer.Ordinal)
             : new Dictionary<string, double>(inFlightFuelByDef, StringComparer.Ordinal);
         var committedByStack = new Dictionary<int, int>();
+        var effectiveFuelCommitments = new Dictionary<int, (string FuelDefName, int Units)>();
         var stock = forecast.AvailableStock is { } available
             ? new Dictionary<string, int>(available, StringComparer.Ordinal)
             : forecast.Consumers.GroupBy(static p => p.FuelDefName)
@@ -160,6 +161,8 @@ public static class FuelSupplyChainPlanner
                     firstStackIds: pickup?.StackIds,
                     markTouchedStacks: inFlight > 0 || pickup is not null ? usedStacks : null);
             stock[fuel] = availableUnits - debit;
+            if (debit > 0)
+                effectiveFuelCommitments.Add(consumer.ThingId, (fuel, debit));
             if (covered < demand)
                 shortages.Add((consumer, demand - covered));
         }
@@ -315,7 +318,7 @@ public static class FuelSupplyChainPlanner
                     $"Assign an eligible colonist to the bill that produces {fuel} at {blocker.TableLabel}.", blocker.TableThingId);
         }
 
-        return new(actions, alerts);
+        return new(actions, alerts) { EffectiveFuelCommitments = effectiveFuelCommitments };
 
         bool CanAssign(FuelChainActionKind kind, int pawn, int target, string fuel) =>
             canAssign?.Invoke(kind, pawn, target, fuel) ?? true;

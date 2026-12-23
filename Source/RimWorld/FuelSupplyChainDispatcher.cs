@@ -146,6 +146,7 @@ internal static class FuelSupplyChainDispatcher
                 ? FuelPowerCollector.CollectReachableStock(map, target, fuel, refuelers, reservedFuel)
                 : [],
             inFlightFuel, inFlightRefuels, WorkerPreference);
+        component.LastEffectiveFuelCommitments = plan.EffectiveFuelCommitments;
         alerts.AddRange(plan.Alerts);
 
         var plannedByWorker = plan.Actions.ToDictionary(static action => action.WorkerPawnId);
@@ -657,8 +658,10 @@ internal static class FuelSupplyChainDispatcher
             foreach (var consumer in consumers)
             {
                 refuels.TryGetValue(consumer.ThingId, out var claim);
-                string fuel = claim?.Order.FuelDefName is { } claimedFuel && consumer.AcceptsFuel(claimedFuel)
-                    ? claimedFuel : consumer.FuelDefName;
+                string? claimedFuel = claim?.Order.FuelDefName is { } orderFuel && consumer.AcceptsFuel(orderFuel)
+                    ? orderFuel : null;
+                string fuel = component.LastEffectiveFuelCommitments?.TryGetValue(consumer.ThingId, out var commitment) == true
+                    ? commitment.FuelDefName : claimedFuel ?? consumer.FuelDefName;
                 if (!ingredientDefs.Contains(fuel) || (!consumer.IsCriticalThreat && claim is null) ||
                     ResolveConsumer(component, consumer) is not { } target ||
                     target.TryGetComp<CompRefuelable>() is not { allowAutoRefuel: true } comp)
@@ -670,7 +673,7 @@ internal static class FuelSupplyChainDispatcher
                     : Math.Min(fullRefill, consumer.AllocatedStock + consumer.UncoveredShortfall);
                 if (claim is not null && GetActiveFuelJob(component, claim) is { } active)
                     demand = FuelSupplyChainPlanner.RemainingRefuelDemand(demand,
-                        PendingRefuelUnits(active.Pawn, active.Job, target, fuel));
+                        PendingRefuelUnits(active.Pawn, active.Job, target, claimedFuel ?? fuel));
 
                 if (demand > 0)
                     yield return (FuelPowerCollector.CollectReachableStock(map, target, fuel, refuelers, reserved),
