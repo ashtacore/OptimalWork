@@ -26,7 +26,8 @@ public sealed record FuelConsumerSnapshot(
     double LivePowerOutputWatts = 0,
     double FuelPerItem = 1.0,
     bool IsBrokenDown = false,
-    int FullRefillItems = 0);
+    int FullRefillItems = 0,
+    IReadOnlyList<string>? CompatibleFuelDefNames = null);
 
 public sealed record PowerNetSnapshot(
     int NetId,

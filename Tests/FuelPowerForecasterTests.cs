@@ -36,6 +36,22 @@ internal static class FuelPowerForecasterTests
             "The map shortfall must reflect shared stock only once.");
     }
 
+    internal static void CompatibleFuelsCoverBothConsumersFromRemainingStock()
+    {
+        var first = Consumer(1, 0) with
+        {
+            FuelDefName = "FuelA", DailyBurnRate = 5, CompatibleFuelDefNames = ["FuelB", "FuelA"]
+        };
+        var second = first with { ThingId = 2, Label = "Consumer 2" };
+        var forecast = FuelPowerForecaster.Evaluate([second, first], [],
+            [new FuelStockSnapshot("FuelA", 5), new FuelStockSnapshot("FuelB", 5)]);
+
+        Require(forecast.Consumers[0] is { ThingId: 1, FuelDefName: "FuelA", AllocatedStock: 5, UncoveredShortfall: 0 } &&
+            forecast.Consumers[1] is { ThingId: 2, FuelDefName: "FuelB", AllocatedStock: 5, UncoveredShortfall: 0 } &&
+            forecast.TotalShortfallByFuel.Count == 0,
+            "After the first consumer takes the primary fuel, the second should use the remaining compatible fuel.");
+    }
+
     internal static void HospitalGeneratorSuppressedWhenAlternatePowerAndBatteriesCoverLoad()
     {
         var generator = Generator(1, 6, 300);

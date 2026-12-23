@@ -197,6 +197,26 @@ internal static class FoodSupplyChainPlannerTests
             "A farther cook-only pawn frees the closer cross-trained cook to hunt while a third pawn butchers.");
     }
 
+    public static void SpareUnfueledStoveDoesNotChangeCookOrDelayHunt()
+    {
+        var supply = Supply with { RawCookableNutrition = 3 };
+        var cookTarget = Target(1, FoodActionKind.CookMeal);
+        var prey = Target(8, FoodActionKind.HuntMarkedPrey, 15, marked: true);
+        var firstCook = Cook with { CanButcher = false };
+        var secondCook = firstCook with { PawnId = 4, CanRefuel = false };
+        FoodWorkerSnapshot[] workers = [firstCook, secondCook];
+
+        var baseline = FoodSupplyChainPlanner.Plan(supply, [cookTarget, prey], workers, false, false);
+        var withSpareStove = FoodSupplyChainPlanner.Plan(supply,
+            [cookTarget, prey, Target(5, FoodActionKind.RefuelStove)], workers, false, false);
+
+        Require(baseline.Actions.Select(action => (action.ActionKind, action.WorkerPawnId)).SequenceEqual(
+            [(FoodActionKind.CookMeal, firstCook.PawnId), (FoodActionKind.HuntMarkedPrey, secondCook.PawnId)]),
+            "Equally ranked cooks should break the tie by pawn ID and still staff the hunt in the same pass.");
+        Require(withSpareStove.Actions.SequenceEqual(baseline.Actions),
+            "An unused spare stove should neither change which pawn cooks nor delay the hunt.");
+    }
+
     private static FoodTargetSnapshot Target(int id, FoodActionKind kind, double nutrition = 0,
         bool marked = false, bool safe = false) => new(id, $"Target {id}", id, 0, kind, nutrition, marked, safe);
 }

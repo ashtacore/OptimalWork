@@ -29,7 +29,7 @@ internal static class WorkSelectionTracePatch
         {
             targetLabel = thing.def?.defName is string defName
                 ? $"{defName}#{thing.thingIDNumber}"
-                : thing.ThingID;
+                : $"#{thing.thingIDNumber}";
         }
         else if (target.IsValid)
         {

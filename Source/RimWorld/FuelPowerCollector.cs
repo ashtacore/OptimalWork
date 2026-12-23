@@ -71,8 +71,8 @@ internal sealed class FuelPowerCollector
             if (props.consumeFuelOnlyWhenPowered && (brokenDown || power?.PowerOn != true))
                 continue;
 
-            var fuelDef = SelectFuel(map, filter, stocks, reserved, refuelers);
-            if (fuelDef is null)
+            var (fuelDefName, compatibleFuelDefNames) = CollectCompatibleFuels(map, filter, stocks, reserved, refuelers);
+            if (fuelDefName is null)
                 continue;
 
             double threshold = refuelable.TargetFuelLevel * props.autoRefuelPercent;
@@ -89,14 +89,14 @@ internal sealed class FuelPowerCollector
                 (markedCritical || (medicalService && (netId < 0 || power is not CompPowerPlant)));
 
             consumers.Add(new FuelConsumerSnapshot(
-                thingId, building.LabelCap.ToString(), fuelDef.defName, building.Position.x, building.Position.z,
+                thingId, building.LabelCap.ToString(), fuelDefName, building.Position.x, building.Position.z,
                 refuelable.Fuel, props.fuelCapacity, props.fuelConsumptionRate, threshold,
                 refuelable.allowAutoRefuel, true,
                 intermittent ? FuelConsumptionKind.UseDependent : FuelConsumptionKind.Continuous,
                 duty, raining && props.fuelConsumptionPerTickInRain > 0 && !map.roofGrid.Roofed(building.Position),
                 props.fuelConsumptionPerTickInRain * (double)GenDate.TicksPerDay,
                 directCritical, netId, ratedWatts, liveWatts, props.FuelMultiplierCurrentDifficulty, brokenDown,
-                refuelable.GetFuelCountToFullyRefuel()));
+                refuelable.GetFuelCountToFullyRefuel(), compatibleFuelDefNames));
         }
 
         useSamples = nextSamples;
@@ -222,15 +222,15 @@ internal sealed class FuelPowerCollector
         return new PowerNetSnapshot(id, nonFueled, fueled, demand, net.CurrentStoredEnergy(), false);
     }
 
-    private static ThingDef? SelectFuel(
+    private static (string? Primary, IReadOnlyList<string> Compatible) CollectCompatibleFuels(
         Map map,
         ThingFilter filter,
         Dictionary<ThingDef, int> stocks,
         HashSet<Thing> reserved, Pawn[] refuelers)
     {
-        ThingDef? selected = null;
+        var compatible = new List<string>();
+        string? primary = null;
         int bestStock = -1;
-        // A snapshot models one fuel type. Prefer the stocked alternative, with a stable tie-break.
         foreach (var def in filter.AllowedThingDefs)
         {
             if (filter.IsAlwaysDisallowedDueToSpecialFilters(def))
@@ -248,15 +248,26 @@ internal sealed class FuelPowerCollector
                 stocks.Add(def, units);
             }
 
-            if (selected is null || units > bestStock ||
-                (units == bestStock && StringComparer.Ordinal.Compare(def.defName, selected.defName) < 0))
+            string name = def.defName;
+            if (!compatible.Contains(name))
+                compatible.Add(name);
+
+            if (primary is null || units > bestStock ||
+                (units == bestStock && StringComparer.Ordinal.Compare(name, primary) < 0))
             {
-                selected = def;
+                primary = name;
                 bestStock = units;
             }
         }
 
-        return selected;
+        if (primary is not null && compatible.Count > 1)
+        {
+            compatible.Remove(primary);
+            compatible.Sort(StringComparer.Ordinal);
+            compatible.Insert(0, primary);
+        }
+
+        return (primary, compatible);
     }
 
     private double SampleDutyCycle(
