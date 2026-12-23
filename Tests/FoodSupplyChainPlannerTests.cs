@@ -159,6 +159,22 @@ internal static class FoodSupplyChainPlannerTests
             "A marked animal already being hunted covers its part of the gap without another hunter.");
     }
 
+    public static void CoveredHuntingGapDoesNotChangeCookSelection()
+    {
+        var supply = Supply with { RawCookableNutrition = 3 };
+        var stove = Target(1, FoodActionKind.CookMeal);
+        var activeHunt = Target(8, FoodActionKind.HuntMarkedPrey, 15, marked: true) with { HuntInProgress = true };
+        FoodWorkerSnapshot[] cooks = [Cook with { CellX = 1 }, Cook with { PawnId = 4, CellX = 3, CanHunt = false }];
+
+        var baseline = FoodSupplyChainPlanner.Plan(supply, [stove, activeHunt], cooks, false, false);
+        var withExtraPrey = FoodSupplyChainPlanner.Plan(supply,
+            [stove, activeHunt, Target(9, FoodActionKind.HuntMarkedPrey, 10, marked: true)], cooks, false, false);
+
+        Require(baseline.Actions.Single() is { ActionKind: FoodActionKind.CookMeal, WorkerPawnId: 1 } &&
+            withExtraPrey.Actions.SequenceEqual(baseline.Actions) && withExtraPrey.Alerts.Count == 0,
+            "Extra marked prey should neither displace the closer cook nor schedule another hunt.");
+    }
+
     public static void PartiallyCoveredHuntingGapAsksForMoreMarkedPrey()
     {
         var plan = FoodSupplyChainPlanner.Plan(Supply,
@@ -195,6 +211,26 @@ internal static class FoodSupplyChainPlannerTests
         Require(plan.Actions.Select(action => (action.ActionKind, action.WorkerPawnId)).SequenceEqual(
             [(FoodActionKind.CookMeal, 4), (FoodActionKind.ButcherCorpse, 2), (FoodActionKind.HuntMarkedPrey, 1)]),
             "A farther cook-only pawn frees the closer cross-trained cook to hunt while a third pawn butchers.");
+    }
+
+    public static void SpareUnfueledStoveDoesNotChangeCookOrDelayHunt()
+    {
+        var supply = Supply with { RawCookableNutrition = 3 };
+        var cookTarget = Target(1, FoodActionKind.CookMeal);
+        var prey = Target(8, FoodActionKind.HuntMarkedPrey, 15, marked: true);
+        var firstCook = Cook with { CanButcher = false };
+        var secondCook = firstCook with { PawnId = 4, CanRefuel = false };
+        FoodWorkerSnapshot[] workers = [firstCook, secondCook];
+
+        var baseline = FoodSupplyChainPlanner.Plan(supply, [cookTarget, prey], workers, false, false);
+        var withSpareStove = FoodSupplyChainPlanner.Plan(supply,
+            [cookTarget, prey, Target(5, FoodActionKind.RefuelStove)], workers, false, false);
+
+        Require(baseline.Actions.Select(action => (action.ActionKind, action.WorkerPawnId)).SequenceEqual(
+            [(FoodActionKind.CookMeal, firstCook.PawnId), (FoodActionKind.HuntMarkedPrey, secondCook.PawnId)]),
+            "Equally ranked cooks should break the tie by pawn ID and still staff the hunt in the same pass.");
+        Require(withSpareStove.Actions.SequenceEqual(baseline.Actions),
+            "An unused spare stove should neither change which pawn cooks nor delay the hunt.");
     }
 
     private static FoodTargetSnapshot Target(int id, FoodActionKind kind, double nutrition = 0,

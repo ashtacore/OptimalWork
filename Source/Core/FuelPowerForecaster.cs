@@ -20,11 +20,11 @@ public static class FuelPowerForecaster
                 criticalNets.Add(net.NetId, net);
         }
 
-        var availableStock = new Dictionary<string, int>(StringComparer.Ordinal);
+        var remainingStock = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var stock in stocks)
-            AddFuel(availableStock, stock.FuelDefName, Math.Max(0, stock.AvailableUnits));
+            AddFuel(remainingStock, stock.FuelDefName, Math.Max(0, stock.AvailableUnits));
 
-        var initialStock = new Dictionary<string, int>(availableStock, StringComparer.Ordinal);
+        var initialStock = new Dictionary<string, int>(remainingStock, StringComparer.Ordinal);
         var lossesByNet = new Dictionary<int, List<GeneratorLoss>>();
         var forecasts = new List<ConsumerForecast>(consumers.Count);
         foreach (var consumer in consumers)
@@ -86,15 +86,14 @@ public static class FuelPowerForecaster
         {
             var consumer = forecast.Consumer;
             bool critical = forecast.IsCritical;
-            var fuel = consumer.FuelDefName;
             double fuelPerItem = consumer.FuelPerItem > 0 ? consumer.FuelPerItem : 1.0;
             int required = (int)Math.Ceiling(forecast.Deficit / fuelPerItem);
-            int available = availableStock.GetValueOrDefault(fuel);
+            var (fuel, available) = SelectFuel(consumer, remainingStock);
             int allocated = Math.Min(available, required);
             int uncovered = required - allocated;
 
             if (allocated > 0)
-                availableStock[fuel] = available - allocated;
+                remainingStock[fuel] = available - allocated;
 
             if (uncovered > 0)
             {
@@ -119,10 +118,34 @@ public static class FuelPowerForecaster
                 consumer.ThingId, consumer.Label, fuel, consumer.CellX, consumer.CellZ,
                 hours, forecast.DailyBurn, forecast.Deficit, allocated, uncovered, critical, !consumer.AutoRefuelEnabled,
                 consumer.AutoRefuelEnabled && consumer.CurrentFuel <= consumer.AutoRefuelThresholdFuel,
-                urgency, reason, consumer.FullRefillItems));
+                urgency, reason, consumer.FullRefillItems, CompatibleFuelDefNames: consumer.CompatibleFuelDefNames));
         }
 
         return new FuelPowerForecast(projections, totalShortfall, criticalShortfall) { AvailableStock = initialStock };
+    }
+
+    private static (string Fuel, int Available) SelectFuel(
+        FuelConsumerSnapshot consumer, Dictionary<string, int> remainingStock)
+    {
+        if (consumer.CompatibleFuelDefNames is not { Count: > 0 } compatible)
+            return (consumer.FuelDefName, remainingStock.GetValueOrDefault(consumer.FuelDefName));
+
+        string fuel = compatible[0];
+        int available = remainingStock.GetValueOrDefault(fuel);
+        for (int i = 1; i < compatible.Count; i++)
+        {
+            string candidate = compatible[i];
+            int stock = remainingStock.GetValueOrDefault(candidate);
+            if (stock > available || (stock == available &&
+                (candidate == consumer.FuelDefName ||
+                 (fuel != consumer.FuelDefName && StringComparer.Ordinal.Compare(candidate, fuel) < 0))))
+            {
+                fuel = candidate;
+                available = stock;
+            }
+        }
+
+        return (fuel, available);
     }
 
     private static void FindPowerThreats(

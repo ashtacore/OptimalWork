@@ -18,7 +18,7 @@ public static class FuelSupplyChainPlanner
         bool allowAutoDesignateTrees, double surplusFoodNutrition,
         Func<FuelChainActionKind, int, int, string, bool>? canAssign, IReadOnlySet<string>? woodFuels,
         Func<int, int, FuelRefillSource?>? getRefillSource, Func<int, int, bool>? canCutMarkedTree,
-        Func<ConsumerFuelProjection, IReadOnlyList<FuelStockStack>>? getReachableStock = null,
+        Func<ConsumerFuelProjection, string, IReadOnlyList<FuelStockStack>>? getReachableStock = null,
         IReadOnlyDictionary<string, double>? inFlightFuelByDef = null,
         IReadOnlyDictionary<int, double>? inFlightRefuelByConsumerId = null,
         Func<FuelChainActionKind, int, int, int, string, string?, PendingWorkerPreference>? workerPreference = null)
@@ -32,6 +32,7 @@ public static class FuelSupplyChainPlanner
             ? new Dictionary<string, double>(StringComparer.Ordinal)
             : new Dictionary<string, double>(inFlightFuelByDef, StringComparer.Ordinal);
         var committedByStack = new Dictionary<int, int>();
+        var effectiveFuelCommitments = new Dictionary<int, (string FuelDefName, int Units)>();
         var stock = forecast.AvailableStock is { } available
             ? new Dictionary<string, int>(available, StringComparer.Ordinal)
             : forecast.Consumers.GroupBy(static p => p.FuelDefName)
@@ -66,16 +67,37 @@ public static class FuelSupplyChainPlanner
             if (demand == 0 && !reserveInFlightRefill)
                 continue;
 
-            var reachable = getReachableStock?.Invoke(consumer);
+            var reachable = getReachableStock?.Invoke(consumer, fuel);
             int availableUnits = stock.GetValueOrDefault(fuel);
-            int reachableUnits = reachable is null ? availableUnits :
-                Math.Min(availableUnits, AllocateReachableStock(reachable, committedByStack, int.MaxValue));
+            int reachableUnits = ReachableUnits(reachable, availableUnits);
+            if (reachableUnits < demand && consumer.CompatibleFuelDefNames is { Count: > 0 } compatible)
+            {
+                foreach (string candidate in compatible)
+                {
+                    if (candidate == consumer.FuelDefName)
+                        continue;
+
+                    int candidateAvailable = stock.GetValueOrDefault(candidate);
+                    var candidateReachable = getReachableStock?.Invoke(consumer, candidate);
+                    int candidateUnits = ReachableUnits(candidateReachable, candidateAvailable);
+                    if (candidateUnits > reachableUnits ||
+                        (candidateUnits == reachableUnits && fuel != consumer.FuelDefName &&
+                         StringComparer.Ordinal.Compare(candidate, fuel) < 0))
+                    {
+                        fuel = candidate;
+                        availableUnits = candidateAvailable;
+                        reachable = candidateReachable;
+                        reachableUnits = candidateUnits;
+                    }
+                }
+            }
             int covered = Math.Min(demand, reachableUnits);
             int debit = reserveInFlightRefill
                 ? Math.Max(covered, Math.Min(reachableUnits, remainingFullRefill))
                 : covered;
             FuelRefillSource? pickup = null;
-            if (covered > 0 && inFlight <= 0 && consumer.ReadyForRefuelNow &&
+            if ((covered > 0 || consumer.CompatibleFuelDefNames is { Count: > 1 }) &&
+                inFlight <= 0 && consumer.ReadyForRefuelNow &&
                 (consumer.IsCriticalThreat || consumer.Urgency >= DispatchUrgency.High))
             {
                 var target = consumer.ThingId;
@@ -86,9 +108,40 @@ public static class FuelSupplyChainPlanner
                         continue;
 
                     var source = getRefillSource?.Invoke(worker.PawnId, target);
-                    if (getRefillSource is not null && (source is null || source.StackIds.Any(id =>
-                        usedStacks.Contains(id) || (reachable is not null && !reachable.Any(stack =>
-                            stack.StackId == id && stack.Units > committedByStack.GetValueOrDefault(id))))))
+                    if (getRefillSource is not null && source is null)
+                        continue;
+
+                    string actualFuel = source?.FuelDefName ?? fuel;
+                    if (!consumer.AcceptsFuel(actualFuel))
+                        continue;
+
+                    bool alternateFuel = actualFuel != fuel;
+                    var actualReachable = alternateFuel ? getReachableStock?.Invoke(consumer, actualFuel) : reachable;
+                    if (source is not null && source.StackIds.Any(id => usedStacks.Contains(id) ||
+                        (actualReachable is not null && !actualReachable.Any(stack =>
+                            stack.StackId == id && stack.Units > committedByStack.GetValueOrDefault(id)))))
+                        continue;
+
+                    if (source is not null && (alternateFuel || actualFuel != consumer.FuelDefName))
+                    {
+                        int actualAvailable = stock.GetValueOrDefault(actualFuel);
+                        int actualReachableUnits = alternateFuel ? ReachableUnits(actualReachable, actualAvailable) : reachableUnits;
+                        int actualCovered = Math.Min(demand, actualReachableUnits);
+                        int refill = consumer.FullRefillItems > 0 ? consumer.FullRefillItems : actualCovered;
+                        // An alternate pickup must fill the device without a second vanilla search.
+                        if (actualCovered == 0 || actualReachableUnits < refill ||
+                            (actualReachable is not null && actualReachable
+                                .Where(stack => source.StackIds.Contains(stack.StackId))
+                                .Sum(stack => stack.Units - committedByStack.GetValueOrDefault(stack.StackId)) < refill))
+                            continue;
+
+                        fuel = actualFuel;
+                        availableUnits = actualAvailable;
+                        reachable = actualReachable;
+                        reachableUnits = actualReachableUnits;
+                        covered = actualCovered;
+                    }
+                    else if (covered == 0)
                         continue;
 
                     debit = Math.Max(covered, Math.Min(reachableUnits, consumer.FullRefillItems));
@@ -98,7 +151,7 @@ public static class FuelSupplyChainPlanner
                         pickup = source;
                     }
                     Add(consumer, FuelChainActionKind.RefuelDevice, worker, target, consumer.CellX, consumer.CellZ,
-                        consumer.Label, refillSource: source);
+                        consumer.Label, refillSource: source, refillFuel: fuel);
                     break;
                 }
             }
@@ -108,10 +161,13 @@ public static class FuelSupplyChainPlanner
                     firstStackIds: pickup?.StackIds,
                     markTouchedStacks: inFlight > 0 || pickup is not null ? usedStacks : null);
             stock[fuel] = availableUnits - debit;
+            if (debit > 0)
+                effectiveFuelCommitments.Add(consumer.ThingId, (fuel, debit));
             if (covered < demand)
                 shortages.Add((consumer, demand - covered));
         }
 
+        // Production candidates are collected for the projected fuel.
         foreach (var (consumer, units) in shortages
             .OrderByDescending(static s => s.Consumer.IsCriticalThreat)
             .ThenBy(static s => s.Consumer.HoursRemaining)
@@ -262,7 +318,7 @@ public static class FuelSupplyChainPlanner
                     $"Assign an eligible colonist to the bill that produces {fuel} at {blocker.TableLabel}.", blocker.TableThingId);
         }
 
-        return new(actions, alerts);
+        return new(actions, alerts) { EffectiveFuelCommitments = effectiveFuelCommitments };
 
         bool CanAssign(FuelChainActionKind kind, int pawn, int target, string fuel) =>
             canAssign?.Invoke(kind, pawn, target, fuel) ?? true;
@@ -284,13 +340,19 @@ public static class FuelSupplyChainPlanner
                 .ThenBy(entry => entry.Worker.PawnId)
                 .Select(entry => entry.Worker);
 
+        int ReachableUnits(IReadOnlyList<FuelStockStack>? reachable, int availableUnits) =>
+            reachable is null ? availableUnits :
+                Math.Min(availableUnits, AllocateReachableStock(reachable, committedByStack, availableUnits));
+
         void Add(ConsumerFuelProjection consumer, FuelChainActionKind kind, FuelWorkerSnapshot worker,
             int target, int x, int z, string label, string? billLoadId = null,
-            IReadOnlyList<RefineryIngredient>? ingredients = null, FuelRefillSource? refillSource = null)
+            IReadOnlyList<RefineryIngredient>? ingredients = null, FuelRefillSource? refillSource = null,
+            string? refillFuel = null)
         {
             usedWorkers.Add(worker.PawnId);
             usedTargets.Add(target);
-            actions.Add(new(kind, worker.PawnId, worker.PawnName, target, x, z, label, consumer.FuelDefName,
+            actions.Add(new(kind, worker.PawnId, worker.PawnName, target, x, z, label,
+                refillFuel ?? consumer.FuelDefName,
                 consumer.Urgency < DispatchUrgency.High ? DispatchUrgency.High : consumer.Urgency,
                 $"{consumer.Label}: {consumer.Reason}")
             {

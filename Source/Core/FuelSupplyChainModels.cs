@@ -24,7 +24,7 @@ public sealed record RefineryBillCandidate(
 public sealed record RefineryIngredient(
     int StackId, string DefName, int Units, int StackUnits, double NutritionPerUnit);
 
-internal sealed record FuelRefillSource(IReadOnlyList<int> StackIds);
+internal sealed record FuelRefillSource(IReadOnlyList<int> StackIds, string? FuelDefName = null);
 internal readonly record struct FuelStockStack(int StackId, int Units);
 
 public sealed record FuelWorkerSnapshot(
@@ -44,4 +44,7 @@ public sealed record FuelChainAction(
 
 public sealed record ColonyBlockerAlert(string Key, string Label, string Explanation, bool IsCritical, int? FocusThingId);
 
-public sealed record FuelSupplyChainPlan(IReadOnlyList<FuelChainAction> Actions, IReadOnlyList<ColonyBlockerAlert> Alerts);
+public sealed record FuelSupplyChainPlan(IReadOnlyList<FuelChainAction> Actions, IReadOnlyList<ColonyBlockerAlert> Alerts)
+{
+    public IReadOnlyDictionary<int, (string FuelDefName, int Units)>? EffectiveFuelCommitments { get; init; }
+}

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace OptimalWork.Core;
 
@@ -26,7 +27,8 @@ public sealed record FuelConsumerSnapshot(
     double LivePowerOutputWatts = 0,
     double FuelPerItem = 1.0,
     bool IsBrokenDown = false,
-    int FullRefillItems = 0);
+    int FullRefillItems = 0,
+    IReadOnlyList<string>? CompatibleFuelDefNames = null);
 
 public sealed record PowerNetSnapshot(
     int NetId,
@@ -55,7 +57,12 @@ public sealed record ConsumerFuelProjection(
     DispatchUrgency Urgency,
     string Reason,
     int FullRefillItems = 0,
-    TaskEnvironmentStress EnvironmentStress = default);
+    TaskEnvironmentStress EnvironmentStress = default,
+    IReadOnlyList<string>? CompatibleFuelDefNames = null)
+{
+    internal bool AcceptsFuel(string fuel) =>
+        fuel == FuelDefName || CompatibleFuelDefNames?.Contains(fuel) == true;
+}
 
 public sealed record FuelPowerForecast(
     IReadOnlyList<ConsumerFuelProjection> Consumers,

@@ -42,12 +42,12 @@ public static class FoodSupplyChainPlanner
         double huntGap = gap - marked.Where(t => t.HuntInProgress).Sum(t => t.EstimatedNutrition);
         (FoodTargetSnapshot Prey, int[] Hunters)[]? executableHunts = null;
         var requiredRoles = new List<FoodActionKind>(2);
-        if (supply.RawCookableNutrition > 0 && supply.HasActiveCookBill && supply.HasFeasibleCookBill && supply.HasOperationalStove)
+        if (IsRoleActiveInPass(FoodActionKind.CookMeal))
             requiredRoles.Add(FoodActionKind.CookMeal);
-        if (supply.UnbutcheredCorpseNutrition > 0 && shortfall > 0 && supply.HasActiveButcherBill && supply.HasFeasibleButcherBill)
+        if (IsRoleActiveInPass(FoodActionKind.ButcherCorpse))
             requiredRoles.Add(FoodActionKind.ButcherCorpse);
 
-        if (!supply.HasOperationalStove && supply.HasUnfueledStove && supply.UnfueledStoveThingId is int stove &&
+        if (IsRoleActiveInPass(FoodActionKind.RefuelStove) && supply.UnfueledStoveThingId is int stove &&
             !Assign(FoodActionKind.RefuelStove, "Restore cooking fuel", stove))
         {
             Block("stove-fuel", "stove out of fuel or power",
@@ -129,6 +129,17 @@ public static class FoodSupplyChainPlanner
         }
 
         return new(mealHours, usableHours, shortfall, critical, actions, alerts);
+
+        bool IsRoleActiveInPass(FoodActionKind role) => role switch
+        {
+            FoodActionKind.RefuelStove => !supply.HasOperationalStove && supply.HasUnfueledStove,
+            FoodActionKind.CookMeal => supply.RawCookableNutrition > 0 && supply.HasOperationalStove &&
+                supply.HasActiveCookBill && supply.HasFeasibleCookBill,
+            FoodActionKind.ButcherCorpse => supply.UnbutcheredCorpseNutrition > 0 && shortfall > 0 &&
+                supply.HasActiveButcherBill && supply.HasFeasibleButcherBill,
+            FoodActionKind.HuntMarkedPrey => huntGap > 0 && !optimalHuntingActive,
+            _ => false
+        };
 
         bool Assign(FoodActionKind kind, string reason, int? targetId = null)
         {
@@ -280,7 +291,7 @@ public static class FoodSupplyChainPlanner
                 int minSupply = int.MaxValue;
                 foreach (var group in targetsByRole)
                 {
-                    if (group.Key == kind || group.Key == FoodActionKind.AutoDesignateHunt ||
+                    if (group.Key == kind || !IsRoleActiveInPass(group.Key) ||
                         !CanCoverRole(worker))
                         continue;
 
@@ -303,7 +314,7 @@ public static class FoodSupplyChainPlanner
         {
             if (!capabilities.TryGetValue(worker.PawnId, out int count))
             {
-                count = targetsByRole.Count(group => group.Any(t => Eligible(t, worker)));
+                count = targetsByRole.Count(group => IsRoleActiveInPass(group.Key) && group.Any(t => Eligible(t, worker)));
                 capabilities.Add(worker.PawnId, count);
             }
             return count;
