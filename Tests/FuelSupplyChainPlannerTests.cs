@@ -184,6 +184,41 @@ internal static class FuelSupplyChainPlannerTests
             "The two generators exhaust A while leaving all nine B available to later consumers.");
     }
 
+    internal static void StaleCompatibleForecastReservesFuelAboveRefillThreshold()
+    {
+        var first = new FuelConsumerSnapshot(50, "First generator", "A", 0, 0, 5, 10, 10, 5, true, true,
+            FuelConsumptionKind.Continuous, 1, false, 0, true, -1, 0, FullRefillItems: 5,
+            CompatibleFuelDefNames: ["A", "WoodLog"]);
+        var second = first with { ThingId = 51, Label = "Second generator", AutoRefuelThresholdFuel = 4 };
+        var forecast = FuelPowerForecaster.Evaluate([first, second], [], [new("A", 10), new("WoodLog", 9)]);
+        Require(forecast.Consumers[0] is { FuelDefName: "A", AllocatedStock: 5, ReadyForRefuelNow: true,
+                IsCriticalThreat: true } &&
+            forecast.Consumers[1] is { FuelDefName: "WoodLog", AllocatedStock: 5, ReadyForRefuelNow: false,
+                IsCriticalThreat: true },
+            "The forecast should allocate five units to each critical generator, with only the first ready.");
+
+        FuelSupplyChainPlan Plan(FuelPowerForecast input) => FuelSupplyChainPlanner.Plan(input,
+            [new(10, "Oak", 1, 0, 25, true), new(11, "Pine", 2, 0, 25, false)], [],
+            [Worker(1, 1), Worker(2, 2)], true, 0, null, null,
+            (_, target) => target == 50 ? new([102], "WoodLog") : null, null,
+            (consumer, fuel) => fuel == "WoodLog" ? [new(102, 5), new(103, 4)] :
+                consumer.ThingId == 52 ? [new(100, 5)] : [new(100, 5), new(101, 5)]);
+
+        var plan = Plan(forecast);
+        Require(plan.Actions.Single() is
+            { ActionKind: FuelChainActionKind.RefuelDevice, TargetThingId: 50, FuelDefName: "WoodLog" } &&
+            plan.Alerts.Count == 0,
+            "The first generator should refill with wood while the second reserves A without tree work or blockers.");
+
+        var withProbe = Plan(forecast with
+        {
+            Consumers = [.. forecast.Consumers, Forecast("A", allocated: 5).Consumers[0] with
+                { ThingId = 52, HoursRemaining = 18, ReadyForRefuelNow = false }]
+        });
+        Require(withProbe.Actions.Count == 1 && withProbe.Alerts.Single() is { FocusThingId: 52, Key: "fuel:52:refinery" },
+            "A later consumer that can reach only the second generator's reserved stack cannot reuse its five A.");
+    }
+
     internal static void RefuelAndRefineriesShareWoodBudget()
     {
         var mixedDemand = Pair(Forecast(allocated: 22), Forecast("Chemfuel", shortfall: 5), ("WoodLog", 70));

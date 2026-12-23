@@ -161,6 +161,7 @@ internal static class Program
             (nameof(FuelSupplyChainPlannerTests.ZeroUsableWoodFallsThroughToTreesOrBlocker), FuelSupplyChainPlannerTests.ZeroUsableWoodFallsThroughToTreesOrBlocker),
             (nameof(FuelSupplyChainPlannerTests.FullRefillDebitsSharedStockBeforeSecondGenerator), FuelSupplyChainPlannerTests.FullRefillDebitsSharedStockBeforeSecondGenerator),
             (nameof(FuelSupplyChainPlannerTests.CompatiblePickupDebitsActualFuelAfterEarlierCommitment), FuelSupplyChainPlannerTests.CompatiblePickupDebitsActualFuelAfterEarlierCommitment),
+            (nameof(FuelSupplyChainPlannerTests.StaleCompatibleForecastReservesFuelAboveRefillThreshold), FuelSupplyChainPlannerTests.StaleCompatibleForecastReservesFuelAboveRefillThreshold),
             (nameof(FuelSupplyChainPlannerTests.RefuelAndRefineriesShareWoodBudget), FuelSupplyChainPlannerTests.RefuelAndRefineriesShareWoodBudget),
             (nameof(FuelSupplyChainPlannerTests.SplitStacksCoverRefillWithoutStartingTreeWork), FuelSupplyChainPlannerTests.SplitStacksCoverRefillWithoutStartingTreeWork),
             (nameof(FuelSupplyChainPlannerTests.DisjointAllowedAreasRequireTreesOrBlocker), FuelSupplyChainPlannerTests.DisjointAllowedAreasRequireTreesOrBlocker),
