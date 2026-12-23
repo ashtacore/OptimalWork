@@ -15,6 +15,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
     public const int ForecastIntervalTicks = TickBudgetProfiler.ForecastIntervalTicks;
     private const int EmergencyInterruptCooldownTicks = 2500;
 
+    [ThreadStatic]
+    private static bool suppressManualPriorityRetire;
+
+    internal static bool SuppressManualPriorityRetire => suppressManualPriorityRetire;
+
     private CategoryModeOverride modeOverride;
     private readonly Dictionary<(int, string), int> _baselineChangeTicks = new();
     private readonly ActiveAutoOverrideStore activeAutoOverrides = new();
@@ -279,6 +284,18 @@ public sealed class OptimalWorkMapComponent : MapComponent
             ? (true, job.loadID)
             : (false, null);
 
+    internal void StopDispatchedClaim(Pawn pawn, ActiveDispatchClaim claim, int tick)
+    {
+        if (!JobInterruptGuard.CanManuallyStop(pawn, claim) ||
+            !Claims.ReleaseClaim(claim.Order.OrderId, true, tick))
+            return;
+
+        // Remove the tracked job and its reservations before ending the haul can resume it.
+        if (pawn.CurJob?.loadID != claim.ActiveJobId)
+            pawn.jobs.jobQueue.Dequeue().Cleanup(pawn, canReturnToPool: true);
+        pawn.jobs.EndCurrentJob(JobCondition.InterruptForced);
+    }
+
     internal LocalTargetInfo ResolveDispatchTarget(DispatchTargetKey target)
     {
         var cell = new IntVec3(target.CellX, 0, target.CellZ);
@@ -333,10 +350,15 @@ public sealed class OptimalWorkMapComponent : MapComponent
             var pawn = FindDispatchPawn(order.PawnId);
             bool mealRunningOrQueued = pawn is not null && waitingForMeal &&
                 WorkDispatchHook.IsTrackedMealRunningOrQueued(pawn, claim);
+            var trackedJob = pawn is not null && claim.Dispatched
+                ? WorkDispatchHook.GetTrackedDispatchedJob(pawn, claim)
+                : null;
             if (pawn is null || pawn.Drafted || pawn.Dead || !pawn.Spawned || pawn.Map != map ||
-                pawn.CurJob?.playerForced == true || (pawn.jobs.jobQueue.Count > 0 && !mealRunningOrQueued) ||
+                pawn.CurJob?.playerForced == true ||
+                (pawn.jobs.jobQueue.Count > 0 && !mealRunningOrQueued &&
+                 (trackedJob is null || trackedJob == pawn.CurJob)) ||
                 pawn.mindState.priorityWork.IsPrioritized ||
-                (claim.Dispatched && pawn.CurJob?.loadID != claim.ActiveJobId))
+                (claim.Dispatched && trackedJob is null))
             {
                 Claims.ReleasePawnClaims(order.PawnId, tick);
                 continue;
@@ -487,7 +509,17 @@ public sealed class OptimalWorkMapComponent : MapComponent
     internal void ApplyBaselinePriority(
         Pawn_WorkSettings settings, WorkTypeDef workType, WorkPriorityProposal proposal, bool recordAutoOverride)
     {
-        settings.SetPriority(workType, proposal.ProposedPriority);
+        bool wasSuppressed = suppressManualPriorityRetire;
+        suppressManualPriorityRetire = true;
+        try
+        {
+            settings.SetPriority(workType, proposal.ProposedPriority);
+        }
+        finally
+        {
+            suppressManualPriorityRetire = wasSuppressed;
+        }
+
         int tick = Find.TickManager.TicksGame;
         var key = (proposal.PawnId, proposal.WorkTypeDefName);
         _baselineChangeTicks[key] = tick;
@@ -495,8 +527,11 @@ public sealed class OptimalWorkMapComponent : MapComponent
             activeAutoOverrides.Record(proposal.PawnId, proposal.WorkTypeDefName,
                 new AppliedPriorityOverride(proposal.CurrentPriority, proposal.ProposedPriority, tick));
         else
-            activeAutoOverrides.Remove(proposal.PawnId, proposal.WorkTypeDefName);
+            RetireActiveAutoOverride(proposal.PawnId, proposal.WorkTypeDefName);
     }
+
+    internal void RetireActiveAutoOverride(int pawnId, string workTypeDefName) =>
+        activeAutoOverrides.Retire(pawnId, workTypeDefName);
 
     internal AppliedPriorityOverride? ResolveActiveAutoOverride(int pawnId, string workTypeDefName, int livePriority) =>
         activeAutoOverrides.ResolveForLivePriority(pawnId, workTypeDefName, livePriority);

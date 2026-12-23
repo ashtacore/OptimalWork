@@ -314,6 +314,18 @@ internal static class FoodSupplyChainDispatcher
                     IsRecipe(bill.recipe, kind)))
                 return true;
 
+            foreach (var claim in active)
+            {
+                var order = claim.Order;
+                if (claim.Dispatched && order.Category == AutomationCategory.FoodAndRecovery &&
+                    order.FoodActionKind == kind && order.Target.ThingId == table.thingIDNumber &&
+                    component.FindDispatchPawn(order.PawnId) is { } pawn &&
+                    WorkDispatchHook.GetTrackedDispatchedJob(pawn, claim) is { bill: { } bill } job &&
+                    job.def == JobDefOf.DoBill && job.targetA.Thing == table &&
+                    bill.GetUniqueLoadID() == order.FoodBillLoadId && IsRecipe(bill.recipe, kind))
+                    return true;
+            }
+
             return operational
                 ? workers.Any(w => TryRememberAssignment(kind, w.PawnId, table))
                 : workerScanners.Values.Any(entry => entry.Scanners.OfType<WorkGiver_DoBill>()

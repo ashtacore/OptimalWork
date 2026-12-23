@@ -307,6 +307,19 @@ public static class FuelSupplyChainPlanner
     internal static int RemainingRefuelDemand(int demand, double inFlight) =>
         (int)Math.Ceiling(Math.Max(0, demand - inFlight));
 
+    internal static int EstimatePendingRefuelUnits(bool isCurrentJob, int carriedUnits, int carriedCapacity,
+        int reservedUnits, int pickupCapacity, int jobCount, int fullRefillItems)
+    {
+        if (!isCurrentJob)
+        {
+            int requested = jobCount > 0 ? Math.Min(jobCount, fullRefillItems) : fullRefillItems;
+            return Math.Min(requested, Math.Min(reservedUnits, pickupCapacity));
+        }
+
+        int capacity = carriedCapacity > 0 ? carriedCapacity : pickupCapacity;
+        return Math.Min(fullRefillItems, Math.Min(carriedUnits + reservedUnits, capacity));
+    }
+
     internal static int AllocateReachableStock(IReadOnlyList<FuelStockStack> stacks,
         Dictionary<int, int> committedByStack, int demand, bool reserve = false,
         IReadOnlyList<int>? firstStackIds = null, HashSet<int>? markTouchedStacks = null)

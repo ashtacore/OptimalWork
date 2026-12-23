@@ -15,7 +15,7 @@ internal sealed class ActiveAutoOverrideStore
     public void Record(int pawnId, string workTypeDefName, AppliedPriorityOverride applied) =>
         records[(pawnId, workTypeDefName)] = applied;
 
-    public void Remove(int pawnId, string workTypeDefName) => records.Remove((pawnId, workTypeDefName));
+    public void Retire(int pawnId, string workTypeDefName) => records.Remove((pawnId, workTypeDefName));
 
     public void Clear() => records.Clear();
 

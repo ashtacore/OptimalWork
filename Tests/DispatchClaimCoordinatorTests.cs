@@ -144,6 +144,62 @@ internal static class DispatchClaimCoordinatorTests
             "Restoring readiness should allow an interrupt immediately, without restarting the cooldown.");
     }
 
+    public static void OpportunisticHaulKeepsRefuelClaimStoppableAcrossUrgentTick()
+    {
+        const int refuelJobId = 42;
+        const int haulJobId = 43;
+        const int urgentTick = 220;
+        var claims = new DispatchClaimCoordinator();
+        var order = Order("refuel", pawn: 1, expires: urgentTick) with
+        {
+            Category = AutomationCategory.FuelAndPower,
+            FuelActionKind = FuelChainActionKind.RefuelDevice
+        };
+        Require(claims.TryCreateClaim(order, true, 100) && claims.MarkDispatched(order.OrderId, refuelJobId, 101),
+            "The refuel job should be dispatched before the opportunistic haul starts.");
+
+        claims.PruneExpired(urgentTick);
+        Require(claims.HasActiveClaim(order.Target, order.Category, urgentTick),
+            "The queued refuel should keep its claim at the next urgent evaluation, even at proposal expiry.");
+        var claim = claims.GetActiveClaims()[0];
+        Require(IsTracked(1, refuelJobId, false) && CanStop(1, refuelJobId, false),
+            "The lone unforced refuel behind the haul should stay tracked and be stoppable.");
+        Require(DispatchClaimCoordinator.IsTrackedDispatchedJobActive(claim, refuelJobId, 0, null, false),
+            "The same refuel should stay tracked when the haul ends and refueling starts.");
+        Require(EmergencyInterruptPolicy.CanManuallyStop(claim, refuelJobId, 0, null, false, default) &&
+            !EmergencyInterruptPolicy.CanManuallyStop(claim, refuelJobId, 1, 99, true, default),
+            "A running refuel can be stopped only when no player orders are queued.");
+
+        foreach (var (count, first, forced) in new[] { (1, refuelJobId, true), (1, 99, false), (2, refuelJobId, false) })
+        {
+            Require(!IsTracked(count, first, forced) && !CanStop(count, first, forced),
+                "A forced, unrelated, or longer queue must remain protected.");
+        }
+
+        foreach (var protection in new JobStopProtection[]
+        {
+            new() { IsPlayerForcedJob = true },
+            new() { IsProtectedJob = true },
+            new() { IsDrafted = true },
+            new() { IsInMentalState = true },
+            new() { HasQueuedJobs = true }
+        })
+        {
+            Require(!CanStop(1, refuelJobId, false, protection),
+                "A tracked refuel cannot authorize interrupting a protected pawn or prefix.");
+        }
+
+        Require(claims.ReleaseClaim(order.OrderId, true, urgentTick) &&
+            claims.IsTargetSnoozed(order.Target, urgentTick),
+            "Stopping the active dispatch after proposal expiry should still snooze its target.");
+
+        bool IsTracked(int count, int first, bool forced) =>
+            DispatchClaimCoordinator.IsTrackedDispatchedJobActive(claim, haulJobId, count, first, forced);
+
+        bool CanStop(int count, int first, bool forced, JobStopProtection protection = default) =>
+            EmergencyInterruptPolicy.CanManuallyStop(claim, haulJobId, count, first, forced, protection);
+    }
+
     public static void MissingLivePassMembershipReleasesClaimWithoutSnoozing()
     {
         var claims = new DispatchClaimCoordinator();

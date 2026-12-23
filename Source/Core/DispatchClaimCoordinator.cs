@@ -88,6 +88,12 @@ public sealed class DispatchClaimCoordinator
         return true;
     }
 
+    public static bool IsTrackedDispatchedJobActive(ActiveDispatchClaim claim, int? currentJobId,
+        int queuedJobCount, int? firstQueuedJobId, bool firstQueuedJobPlayerForced) =>
+        claim.ActiveJobId is int jobId &&
+        (currentJobId == jobId ||
+         (queuedJobCount == 1 && firstQueuedJobId == jobId && !firstQueuedJobPlayerForced));
+
     public void MarkEatingDeferral(ActiveDispatchClaim claim, int currentTick, int? mealJobId)
     {
         if (claim.EatWaitStartedTick.HasValue || !claim.Accepted || claim.Dispatched ||
@@ -166,7 +172,8 @@ public sealed class DispatchClaimCoordinator
             return false;
 
         Remove(claim);
-        if (snoozeTarget && snoozeTicks > 0 && claim.Order.ExpiresTick > currentTick)
+        if (snoozeTarget && snoozeTicks > 0 &&
+            (claim.Order.ExpiresTick > currentTick || TracksActiveSupplyJob(claim)))
             snoozedUntil[TargetIdentity(claim.Order.Target)] = (long)currentTick + snoozeTicks;
 
         return true;
@@ -234,7 +241,7 @@ public sealed class DispatchClaimCoordinator
         claim.Order.PawnId != pawnId && (IsPendingLive(claim, currentTick) || TracksActiveSupplyJob(claim));
 
     // The map component releases supply claims once their matching live job ends.
-    private static bool TracksActiveSupplyJob(ActiveDispatchClaim claim) =>
+    internal static bool TracksActiveSupplyJob(ActiveDispatchClaim claim) =>
         claim.Dispatched && claim.Order.Category is AutomationCategory.FuelAndPower or AutomationCategory.FoodAndRecovery;
 
     public bool IsTargetSnoozed(DispatchTargetKey target, int currentTick) =>
@@ -287,6 +294,13 @@ public static class EmergencyInterruptPolicy
 {
     public static bool CanManuallyStop(int claimedJobId, int? currentJobId, JobStopProtection protection) =>
         currentJobId == claimedJobId && CanStop(protection);
+
+    public static bool CanManuallyStop(ActiveDispatchClaim claim, int? currentJobId,
+        int queuedJobCount, int? firstQueuedJobId, bool firstQueuedJobPlayerForced, JobStopProtection protection) =>
+        currentJobId.HasValue && CanStop(protection) &&
+        DispatchClaimCoordinator.IsTrackedDispatchedJobActive(claim, currentJobId, queuedJobCount,
+            firstQueuedJobId, firstQueuedJobPlayerForced) &&
+        (currentJobId != claim.ActiveJobId || queuedJobCount == 0);
 
     public static bool CanInterrupt(InterruptEvaluationInput input, bool replacementReady) =>
         replacementReady && CanConsiderInterrupt(input);

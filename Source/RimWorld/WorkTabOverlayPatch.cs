@@ -17,6 +17,15 @@ internal static class WorkTabOverlayPatch
     private static readonly Color AutoLoweredColor = new(1f, 0.62f, 0.27f, 0.9f);
     private static readonly List<SkillSample> SkillSamples = new();
 
+    internal static void AfterSetPriority(WorkTypeDef __0, Pawn? ___pawn, bool __runOriginal)
+    {
+        if (__runOriginal && !OptimalWorkMapComponent.SuppressManualPriorityRetire &&
+            ___pawn is { MapHeld: Map map } pawn)
+        {
+            map.GetComponent<OptimalWorkMapComponent>()?.RetireActiveAutoOverride(pawn.thingIDNumber, __0.defName);
+        }
+    }
+
     internal static void BeforeWorkBox(float x, float y, Pawn? p, WorkTypeDef? wType)
     {
         if (Event.current is not { type: EventType.MouseDown, button: 1, shift: true } mouseEvent ||
