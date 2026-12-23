@@ -274,9 +274,13 @@ public sealed class OptimalWorkMapComponent : MapComponent
 
     internal Pawn? FindDispatchPawn(int pawnId)
     {
-        foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+        var colonists = map.mapPawns.FreeColonistsSpawned;
+        for (int i = 0; i < colonists.Count; i++)
+        {
+            var pawn = colonists[i];
             if (pawn.thingIDNumber == pawnId)
                 return pawn;
+        }
 
         return null;
     }
@@ -491,7 +495,8 @@ public sealed class OptimalWorkMapComponent : MapComponent
             return;
 
         var colonists = new Dictionary<int, Pawn>();
-        foreach (var pawn in map.mapPawns.FreeColonistsSpawned)
+        using var colonistSnapshot = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+        foreach (var pawn in colonistSnapshot)
             colonists.Add(pawn.thingIDNumber, pawn);
 
         foreach (var proposal in proposals)

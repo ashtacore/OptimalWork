@@ -53,7 +53,8 @@ internal sealed class BaselineProposalReviewWindow : Window
             mapPawns.Clear();
             if (manualPriorities && proposals.Count > 0 && map == Find.CurrentMap)
             {
-                foreach (Pawn pawn in map.mapPawns.AllPawnsSpawned)
+                using var spawnedPawns = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.AllPawnsSpawned);
+                foreach (Pawn pawn in spawnedPawns)
                 {
                     if (!pawn.Dead && pawn.Faction == Faction.OfPlayer && pawn.workSettings is { EverWork: true })
                         mapPawns[pawn.thingIDNumber] = pawn;

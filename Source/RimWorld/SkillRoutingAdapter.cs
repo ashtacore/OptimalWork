@@ -256,7 +256,7 @@ internal static class SkillRoutingAdapter
         {
             return true;
         }
-        var colonists = target.Map.mapPawns.FreeColonistsSpawned;
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(target.Map.mapPawns.FreeColonistsSpawned);
         var workers = new List<SkillWorkerSnapshot>(colonists.Count);
         foreach (var candidate in colonists)
         {

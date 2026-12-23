@@ -121,14 +121,31 @@ internal sealed class FuelPowerCollector
 
     internal void Clear() => useSamples.Clear();
 
-    internal static Pawn[] CollectRefuelers(Map map) =>
-        map.mapPawns.FreeColonistsSpawned.Where(pawn =>
-            WorkDispatchHook.CanSelectWork(pawn) && pawn.CurJob?.playerForced != true &&
-            pawn.workSettings is { EverWork: true, Initialized: true } work &&
-            work.WorkGiversInOrderNormal.Any(giver => giver is WorkGiver_Refuel scanner &&
-                giver.def.workType is { } workType && work.GetPriority(workType) > 0 &&
-                !pawn.WorkTypeIsDisabled(workType) && !pawn.WorkTagIsDisabled(giver.def.workTags) &&
-                scanner.MissingRequiredCapacity(pawn) is null)).ToArray();
+    internal static Pawn[] CollectRefuelers(Map map)
+    {
+        using var colonists = SnapshotListPool<Pawn>.RentCopy(map.mapPawns.FreeColonistsSpawned);
+        using var refuelers = SnapshotListPool<Pawn>.RentCopy(null);
+        foreach (var pawn in colonists)
+        {
+            if (!WorkDispatchHook.CanSelectWork(pawn) || pawn.CurJob?.playerForced == true ||
+                pawn.workSettings is not { EverWork: true, Initialized: true } work)
+                continue;
+
+            foreach (var giver in work.WorkGiversInOrderNormal)
+            {
+                if (giver is WorkGiver_Refuel scanner &&
+                    giver.def.workType is { } workType && work.GetPriority(workType) > 0 &&
+                    !pawn.WorkTypeIsDisabled(workType) && !pawn.WorkTagIsDisabled(giver.def.workTags) &&
+                    scanner.MissingRequiredCapacity(pawn) is null)
+                {
+                    refuelers.Items.Add(pawn);
+                    break;
+                }
+            }
+        }
+
+        return refuelers.Items.ToArray();
+    }
 
     internal static IReadOnlyList<FuelStockStack> CollectReachableStock(
         Map map, Thing consumer, string fuel, Pawn[] refuelers, HashSet<Thing> reserved)
